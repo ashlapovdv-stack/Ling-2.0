@@ -87,6 +87,9 @@ jobs:
             unzip -p "$RUNNER_TEMP/previous.zip" '*.apk' > "$RUNNER_TEMP/previous.apk"
           fi
 
+      - name: Fetch pinned language pack for the device test
+        run: python tools/pack_camera_models.py to-RU "$RUNNER_TEMP/Ling-camera-to-RU.zip"
+
       - name: Enable KVM for device checks
         run: sudo chmod 666 /dev/kvm
 

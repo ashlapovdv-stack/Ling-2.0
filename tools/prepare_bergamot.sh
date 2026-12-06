@@ -16,3 +16,7 @@ git -C third_party/translations submodule update --init --recursive --depth 1 \
     inference/marian-fork/src/3rd_party/ruy \
     inference/marian-fork/src/3rd_party/simd_utils
 bash scripts/apply-engine-patches.sh
+# Stage the pinned JNI bindings in the library's standard Kotlin source set.
+bindings=../../bergamot/src/main/kotlin
+mkdir -p "$bindings"
+cp -R android/translate-kit/src/main/java/io "$bindings/"

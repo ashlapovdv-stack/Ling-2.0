@@ -15,7 +15,6 @@ android {
             }
         }
     }
-    sourceSets["main"].java.srcDir(kit.resolve("src/main/java"))
     externalNativeBuild {
         cmake {
             path = kit.resolve("CMakeLists.txt")

@@ -27,5 +27,7 @@ fi
 adb shell am start -W -n "$pkg/.MainActivity" | tee "$RUNNER_TEMP/start.log"
 grep -q 'Status: ok' "$RUNNER_TEMP/start.log"
 adb install -r app/build/outputs/apk/androidTest/optimized/*-androidTest.apk
+adb shell "mkdir -p /sdcard/Android/data/$pkg/files"
+adb push "$RUNNER_TEMP/Ling-camera-to-RU.zip" "/sdcard/Android/data/$pkg/files/Ling-camera-to-RU.zip"
 adb shell am instrument -w "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$RUNNER_TEMP/test.log"
 grep -Eq '^OK \([1-9][0-9]* tests?\)' "$RUNNER_TEMP/test.log"
