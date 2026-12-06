@@ -33,9 +33,10 @@ data class CameraTranslatedBlock(
     val rect: Rect,
     val originalText: String,
     val translatedText: String,
+    val source: Language,
 )
 
-private data class CameraTranslationCandidate(
+internal data class CameraTranslationCandidate(
     val rect: Rect,
     val text: String,
     val source: Language,
@@ -65,6 +66,14 @@ private val measurement = Regex(
     RegexOption.IGNORE_CASE,
 )
 
+internal fun cameraCandidates(result: CameraOcrResult, explicitSource: Language?, target: Language): List<CameraTranslationCandidate> =
+    result.lines.mapNotNull { line ->
+        val clean = line.best.text.trim()
+        val source = explicitSource ?: detectCameraBlockLanguage(cameraScriptProfile(clean))
+        if (source == null || source == target || clean.none(Char::isLetter) || measurement.matches(clean)) null
+        else CameraTranslationCandidate(line.rect, clean, source)
+    }
+
 internal suspend fun translateCameraOcrBlocks(
     engine: TranslationEngine,
     result: CameraOcrResult,
@@ -73,12 +82,7 @@ internal suspend fun translateCameraOcrBlocks(
     onProgress: (PhotoTranslation) -> Unit,
 ) {
     check(engine.isReady) { "Локальная модель не загружена" }
-    val candidates = result.lines.mapNotNull { line ->
-        val clean = line.best.text.trim()
-        val source = explicitSource ?: detectCameraBlockLanguage(cameraScriptProfile(clean))
-        if (source == null || source == target || clean.none(Char::isLetter) || measurement.matches(clean)) null
-        else CameraTranslationCandidate(line.rect, clean, source)
-    }
+    val candidates = cameraCandidates(result, explicitSource, target)
     val blocks = mutableListOf<CameraTranslatedBlock>()
     onProgress(PhotoTranslation(emptyList(), 0, candidates.size))
     candidates.forEachIndexed { index, line ->
@@ -100,7 +104,7 @@ internal suspend fun translateCameraOcrBlocks(
             }
         }
         if (isUsableCameraTranslation(output, line.text, target)) {
-            blocks += CameraTranslatedBlock(line.rect, line.text, output)
+            blocks += CameraTranslatedBlock(line.rect, line.text, output, line.source)
         }
         onProgress(PhotoTranslation(blocks.toList(), index + 1, candidates.size))
     }
@@ -179,13 +183,39 @@ internal fun CameraTranslationOverlay(
     result: CameraOcrResult,
     translations: List<CameraTranslatedBlock>,
     modifier: Modifier = Modifier,
+    refinement: LlamaTranslationEngine? = null,
+    target: Language = Language.RUSSIAN,
 ) {
     if (result.imageWidth <= 0 || result.imageHeight <= 0 || translations.isEmpty()) return
 
-    var opened by remember(result) { mutableStateOf<CameraTranslatedBlock?>(null) }
+    var opened by remember(result, target) { mutableStateOf<CameraTranslatedBlock?>(null) }
     opened?.let { block ->
+        var refining by remember(block) { mutableStateOf(false) }
+        var detail by remember(block) { mutableStateOf(block.translatedText) }
+        var error by remember(block) { mutableStateOf<String?>(null) }
+        LaunchedEffect(block, refining) {
+            if (!refining || refinement == null) return@LaunchedEffect
+            try {
+                detail = withContext(Dispatchers.Default) {
+                    val job = currentCoroutineContext()
+                    try {
+                        refinement.translatePhotoLine(block.originalText, block.source, target) { !job.isActive }
+                            .also { check(it.isNotBlank()) { "Модель вернула пустой ответ" } }
+                    } finally {
+                        LlamaNative.releasePhotoContext()
+                    }
+                }
+                error = null
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                error = e.localizedMessage
+            } finally {
+                refining = false
+            }
+        }
         AlertDialog(onDismissRequest = { opened = null }, title = { Text("Перевод") },
-            text = { Text(block.originalText + "\n\n" + block.translatedText, Modifier.verticalScroll(rememberScrollState())) },
+            text = { Text(block.originalText + "\n\n" + detail + error?.let { "\n\n$it" }.orEmpty(), Modifier.verticalScroll(rememberScrollState())) },
+            dismissButton = { if (refinement != null) TextButton(enabled = !refining, onClick = { refining = true }) { Text(if (refining) "Уточняю…" else "Уточнить") } },
             confirmButton = { TextButton(onClick = { opened = null }) { Text("Закрыть") } })
     }
     BoxWithConstraints(modifier) {

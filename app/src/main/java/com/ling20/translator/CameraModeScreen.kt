@@ -71,6 +71,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
 import kotlinx.coroutines.Dispatchers
@@ -140,6 +143,32 @@ internal fun CameraModeScreen(
     val source = CameraSourceLanguage.valueOf(sourceName)
     val target = Language.valueOf(targetName)
 
+    val packs = remember { CameraPacks(context.applicationContext) }
+    val scope = rememberCoroutineScope()
+    var packVersion by remember { mutableStateOf(0) }
+    var importing by remember { mutableStateOf(false) }
+    var importError by remember { mutableStateOf<String?>(null) }
+    val needed = remember(ocrResult, source, target, packVersion) {
+        val sources = ocrResult?.let { result -> cameraCandidates(result, source.language, target).map { it.source } }
+            ?: source.language?.let { listOf(it) } ?: Language.entries
+        sources.flatMap { cameraRoute(it, target) }.distinct().filter(packs::missing)
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            importing = true
+            importError = null
+            try {
+                withContext(Dispatchers.IO) { packs.install(uri) }
+                packVersion++
+            } catch (e: Exception) {
+                coroutineContext.ensureActive()
+                importError = e.localizedMessage
+            } finally {
+                importing = false
+            }
+        }
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -188,7 +217,7 @@ internal fun CameraModeScreen(
         }
     }
 
-    LaunchedEffect(ocrResult, source.language, target, modelReady) {
+    LaunchedEffect(ocrResult, source.language, target, packVersion) {
         val result = ocrResult
         progress = PhotoTranslation(emptyList(), 0, 0)
         translationError = null
@@ -198,19 +227,19 @@ internal fun CameraModeScreen(
             translationRunning = false
             return@LaunchedEffect
         }
-        if (!modelReady || !engine.isReady) {
+        if (needed.isNotEmpty()) {
             translationRunning = false
-            translationError = "OCR готов. Для перевода загрузите локальную модель."
             return@LaunchedEffect
         }
 
         val started = SystemClock.elapsedRealtime()
         translationJob = coroutineContext.job
         translationRunning = true
+        val fast = FastCameraTranslation(packs)
         runCatching {
             try {
                 translateCameraOcrBlocks(
-                    engine = engine,
+                    engine = fast,
                     result = result,
                     explicitSource = source.language,
                     target = target,
@@ -218,12 +247,13 @@ internal fun CameraModeScreen(
                 )
             } finally {
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Default) {
-                    LlamaNative.releasePhotoContext()
+                    fast.close()
                 }
             }
         }.onSuccess {
             translationMs = SystemClock.elapsedRealtime() - started
         }.onFailure { error ->
+            coroutineContext.ensureActive()
             translationError = "Перевод прерван. Обработано ${progress.processed} из ${progress.total}. ${error.message.orEmpty()}"
         }
         translationRunning = false
@@ -261,7 +291,7 @@ internal fun CameraModeScreen(
                         SelectedCameraImage(uri)
                         ocrResult?.let { result ->
                             if (layer == "Перевод" && progress.blocks.isNotEmpty()) {
-                                CameraTranslationOverlay(result, progress.blocks, Modifier.fillMaxSize())
+                                CameraTranslationOverlay(result, progress.blocks, Modifier.fillMaxSize(), engine.takeIf { modelReady && it.isReady }, target)
                             } else if (layer == "Рамки") {
                                 PhotoInspector(result, uri, Modifier.fillMaxSize())
                             }
@@ -334,6 +364,17 @@ internal fun CameraModeScreen(
                 .align(Alignment.TopCenter)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         )
+
+        if (needed.isNotEmpty() && layer == "Перевод") {
+            val packName = if (needed.first() in listOf("zh-en", "en-ru")) "to-RU" else "from-RU"
+            Column(Modifier.align(Alignment.TopCenter).padding(top = if (selectedImageUri == null) 72.dp else 110.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Button(enabled = !importing, onClick = { picker.launch(arrayOf("*/*")) }) {
+                    Text(if (importing) "Устанавливаю пакет…" else "Выбрать Ling-camera-$packName.zip")
+                }
+                importError?.let { Text(it, color = Color.White, modifier = Modifier.background(CameraOverlayStrong)) }
+            }
+        }
 
         if (cameraError != null) {
             Surface(

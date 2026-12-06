@@ -3,3 +3,4 @@
 
 # ONNX Runtime accesses its Java classes and members through JNI.
 -keep class ai.onnxruntime.** { *; }
+-keep class io.github.marcosholgado.translatekit.** { *; }

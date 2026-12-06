@@ -130,3 +130,17 @@ The project builds for `arm64-v8a` using Java 17, stable Android API 36, Android
 
 The Android manifest does not request Internet access. Translation, model loading, history, speech input/TTS and OCR are designed to work locally on the device.
 Local builds require Python 3. Gradle runs `tools/prepare_ocr.py` to download approximately 29 MB of ONNX weights at build time. Upstream Android geometry and preprocessing are attributed in `third_party/paddle-ocr/NOTICE`.
+
+### Быстрый перевод камеры
+
+Перед сборкой выполните `bash tools/prepare_bergamot.sh`. Для камеры используется
+Mozilla Bergamot через translate-kit v0.1.0. Пакеты устанавливаются из ZIP кнопкой
+на экране камеры. Для перевода с английского и китайского на русский нужен
+Ling-camera-to-RU.zip. Обратные направления добавляет Ling-camera-from-RU.zip.
+Для китайского и русского используется промежуточный английский. После установки
+интернет не требуется. Нажатие на подпись открывает исходник и перевод, а кнопка
+«Уточнить» использует выбранную пользователем GGUF-модель для этой строки.
+
+Сборка пакета: `python tools/pack_camera_models.py to-RU Ling-camera-to-RU.zip`
+(для обратного пакета замените to-RU на from-RU). Источники и SHA-256 закреплены
+в app/src/main/assets/camera-packs.json.
