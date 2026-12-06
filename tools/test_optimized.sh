@@ -29,5 +29,8 @@ grep -q 'Status: ok' "$RUNNER_TEMP/start.log"
 adb install -r app/build/outputs/apk/androidTest/optimized/*-androidTest.apk
 adb shell "mkdir -p /sdcard/Android/data/$pkg/files"
 adb push "$RUNNER_TEMP/Ling-camera-to-RU.zip" "/sdcard/Android/data/$pkg/files/Ling-camera-to-RU.zip"
-adb shell am instrument -w "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$RUNNER_TEMP/test.log"
+adb logcat -c
+adb shell am instrument --abi arm64-v8a -w -e package "$pkg" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$RUNNER_TEMP/test.log"
+adb logcat -d -b crash
+adb logcat -d -s LingCameraTest:I AndroidRuntime:E TestRunner:E DEBUG:F | tail -140
 grep -Eq '^OK \([1-9][0-9]* tests?\)' "$RUNNER_TEMP/test.log"
