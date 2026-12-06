@@ -6,6 +6,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.IconButton
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -105,6 +115,8 @@ private val CameraOverlayStrong = Color(0xE01B2736)
 
 @Composable
 internal fun CameraModeScreen(
+    selectedImageUri: String?,
+    onImageSelected: (String?) -> Unit,
     defaultSource: Language?,
     defaultTarget: Language,
     engine: LlamaTranslationEngine,
@@ -120,7 +132,24 @@ internal fun CameraModeScreen(
         )
     }
     var targetName by rememberSaveable(defaultTarget) { mutableStateOf(defaultTarget.name) }
-    var selectedImageUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val viewing = selectedImageUri != null
+    BackHandler(enabled = viewing) { onImageSelected(null) }
+    val window = LocalActivity.current?.window
+    if (viewing && window != null) DisposableEffect(window) {
+        val view = window.decorView
+        val controller = WindowCompat.getInsetsController(window, view)
+        val previousBehavior = controller.systemBarsBehavior
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior = previousBehavior
+        }
+    }
+    var diagnostics by rememberSaveable(selectedImageUri) { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var showLanguages by rememberSaveable(selectedImageUri) { mutableStateOf(false) }
+    var fitWhole by rememberSaveable(selectedImageUri) { mutableStateOf(false) }
     var cameraError by rememberSaveable { mutableStateOf<String?>(null) }
     var torchEnabled by rememberSaveable { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
@@ -180,13 +209,13 @@ internal fun CameraModeScreen(
         ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) {
-            selectedImageUri = uri.toString()
+            onImageSelected(uri.toString())
             cameraError = null
         }
     }
 
     LaunchedEffect(Unit) {
-        if (!hasCameraPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
+        if (!viewing && !hasCameraPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
     }
 
     LaunchedEffect(selectedImageUri, source.language) {
@@ -266,35 +295,67 @@ internal fun CameraModeScreen(
     ) {
         when {
             selectedImageUri != null -> {
-                Column(Modifier.fillMaxSize().padding(top = 72.dp, bottom = 147.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (cameraError == null) CameraOcrStatus(ocrRunning, ocrResult, ocrError, Modifier)
-                    if (layer == "Перевод" && (translationRunning || translationError != null || translationMs != null)) {
-                        Row(verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val status = when {
-                                translationRunning -> "Обработано строк: ${progress.processed} из ${progress.total}"
-                                translationError != null -> translationError.orEmpty()
-                                else -> "Переведено ${progress.blocks.size} из ${progress.total} · " +
-                                    String.format(java.util.Locale.getDefault(), "%.1f с", (translationMs ?: 0L) / 1000.0)
+                ZoomablePhoto(selectedImageUri, fitWhole) {
+                    ocrResult?.let { result ->
+                        if (layer == "Перевод" && progress.blocks.isNotEmpty()) {
+                            CameraTranslationOverlay(result, progress.blocks, Modifier.fillMaxSize(), engine.takeIf { modelReady && it.isReady }, target)
+                        } else if (layer == "Рамки") {
+                            PhotoInspector(result, selectedImageUri, Modifier.fillMaxSize())
+                        }
+                    }
+                }
+                Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().displayCutoutPadding().padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Surface(shape = CircleShape, color = CameraOverlayStrong) {
+                        IconButton(onClick = { onImageSelected(null) }) {
+                            Icon(Icons.Default.Close, "Вернуться к камере", tint = Color.White)
+                        }
+                    }
+                    Surface(shape = RoundedCornerShape(24.dp), color = CameraOverlayStrong) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.TextButton(onClick = {
+                                layer = if (layer == "Перевод") "Фото" else "Перевод"
+                            }) { Text(if (layer == "Перевод") "Оригинал" else "Перевод", color = Color.White) }
+                            Box {
+                                IconButton(onClick = { menu = true }) {
+                                    Icon(Icons.Default.MoreVert, "Параметры просмотра", tint = Color.White)
+                                }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    DropdownMenuItem(text = { Text(if (fitWhole) "Заполнить экран" else "Показать целиком") },
+                                        onClick = { fitWhole = !fitWhole; menu = false })
+                                    DropdownMenuItem(text = { Text("Языки перевода") },
+                                        onClick = { showLanguages = !showLanguages; menu = false })
+                                    DropdownMenuItem(text = { Text(if (diagnostics) "Скрыть диагностику" else "Диагностика OCR") },
+                                        onClick = {
+                                            diagnostics = !diagnostics
+                                            layer = if (diagnostics) "Рамки" else "Перевод"
+                                            menu = false
+                                        })
+                                }
                             }
+                        }
+                    }
+                }
+                Column(Modifier.align(Alignment.BottomCenter).displayCutoutPadding().padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (ocrRunning || ocrError != null || diagnostics) CameraOcrStatus(ocrRunning, ocrResult, ocrError)
+                    val status = when {
+                        translationError != null -> translationError
+                        translationRunning -> "Перевожу… ${progress.processed} из ${progress.total}"
+                        diagnostics && translationMs != null -> "Переведено ${progress.blocks.size} из ${progress.total} · " +
+                            String.format(java.util.Locale.getDefault(), "%.1f с", translationMs!! / 1000.0)
+                        layer == "Перевод" && translationMs != null && progress.missed > 0 ->
+                            "Без перевода: ${progress.missed} из ${progress.total}"
+                        else -> null
+                    }
+                    if (status != null) Surface(shape = RoundedCornerShape(16.dp), color = CameraOverlayStrong) {
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(status, color = Color.White, style = MaterialTheme.typography.labelMedium)
                             if (translationRunning) androidx.compose.material3.TextButton(onClick = {
                                 translationJob?.cancel()
                                 translationRunning = false
                                 translationError = "Остановлено. Обработано ${progress.processed} из ${progress.total}"
                             }) { Text("Стоп", color = Color.White) }
-                        }
-                    }
-                    val uri = selectedImageUri!!
-                    ZoomablePhoto(uri) {
-                        SelectedCameraImage(uri)
-                        ocrResult?.let { result ->
-                            if (layer == "Перевод" && progress.blocks.isNotEmpty()) {
-                                CameraTranslationOverlay(result, progress.blocks, Modifier.fillMaxSize(), engine.takeIf { modelReady && it.isReady }, target)
-                            } else if (layer == "Рамки") {
-                                PhotoInspector(result, uri, Modifier.fillMaxSize())
-                            }
                         }
                     }
                 }
@@ -338,7 +399,7 @@ internal fun CameraModeScreen(
                 ),
         )
 
-        CameraLanguageRow(
+        if (!viewing || showLanguages) CameraLanguageRow(
             source = source,
             target = target,
             onSourceSelected = { selected ->
@@ -362,12 +423,12 @@ internal fun CameraModeScreen(
             },
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .displayCutoutPadding().padding(start = 16.dp, end = 16.dp, top = if (viewing) 64.dp else 14.dp),
         )
 
         if (needed.isNotEmpty() && layer == "Перевод") {
             val packName = if (needed.first() in listOf("zh-en", "en-ru")) "to-RU" else "from-RU"
-            Column(Modifier.align(Alignment.TopCenter).padding(top = if (selectedImageUri == null) 72.dp else 110.dp),
+            Column(Modifier.align(Alignment.TopCenter).padding(top = if (viewing && showLanguages) 124.dp else 72.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Button(enabled = !importing, onClick = { picker.launch(arrayOf("*/*")) }) {
                     Text(if (importing) "Устанавливаю пакет…" else "Выбрать Ling-camera-$packName.zip")
@@ -405,34 +466,20 @@ internal fun CameraModeScreen(
                 ),
         )
 
-        if (selectedImageUri != null && ocrResult != null) {
-            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 106.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (name in listOf("Фото", "Рамки", "Перевод")) {
-                    androidx.compose.material3.FilterChip(selected = name == layer, onClick = { layer = name }, label = { Text(name) })
-                }
-            }
-        }
-
-        CameraControls(
+        if (!viewing) CameraControls(
             hasCameraPermission = hasCameraPermission,
             captureReady = imageCapture != null,
-            imageSelected = selectedImageUri != null,
             onGallery = { galleryLauncher.launch("image/*") },
             onCapture = {
-                if (selectedImageUri != null) {
-                    selectedImageUri = null
-                    cameraError = null
-                } else {
-                    captureCameraPhoto(
+                captureCameraPhoto(
                         context = context,
                         imageCapture = imageCapture,
                         onImageSelected = { uri ->
-                            selectedImageUri = uri?.toString()
+                            onImageSelected(uri?.toString())
                             cameraError = null
                         },
                         onError = { cameraError = it },
                     )
-                }
             },
             torchEnabled = torchEnabled,
             torchAvailable = selectedImageUri == null &&
@@ -451,31 +498,6 @@ internal fun CameraModeScreen(
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 24.dp, vertical = 18.dp),
         )
-    }
-}
-
-@Composable
-private fun ZoomablePhoto(uri: String, content: @Composable () -> Unit) {
-    var zoom by remember(uri) { mutableStateOf(1f) }
-    var shift by remember(uri) { mutableStateOf(Offset.Zero) }
-    Box(Modifier.fillMaxSize().clipToBounds().pointerInput(uri) {
-        detectTransformGestures { center, pan, factor, _ ->
-            val next = (zoom * factor).coerceIn(1f, 6f)
-            val ratio = next / zoom
-            val anchor = center - Offset(size.width / 2f, size.height / 2f)
-            val moved = shift * ratio + anchor * (1f - ratio) + pan
-            val maxX = size.width * (next - 1f) / 2f
-            val maxY = size.height * (next - 1f) / 2f
-            shift = Offset(moved.x.coerceIn(-maxX, maxX), moved.y.coerceIn(-maxY, maxY))
-            zoom = next
-        }
-    }) {
-        Box(Modifier.fillMaxSize().graphicsLayer {
-            scaleX = zoom
-            scaleY = zoom
-            translationX = shift.x
-            translationY = shift.y
-        }) { content() }
     }
 }
 
@@ -547,7 +569,6 @@ private fun CameraPermissionState(onRequestPermission: () -> Unit) {
 private fun CameraControls(
     hasCameraPermission: Boolean,
     captureReady: Boolean,
-    imageSelected: Boolean,
     torchEnabled: Boolean,
     torchAvailable: Boolean,
     onGallery: () -> Unit,
@@ -571,14 +592,14 @@ private fun CameraControls(
             modifier = Modifier
                 .size(82.dp)
                 .clickable(
-                    enabled = imageSelected || (hasCameraPermission && captureReady),
+                    enabled = hasCameraPermission && captureReady,
                     onClick = onCapture,
                 ),
             shape = CircleShape,
             color = Color.Transparent,
             border = BorderStroke(
                 4.dp,
-                if (imageSelected || (hasCameraPermission && captureReady)) {
+                if (hasCameraPermission && captureReady) {
                     Color.White
                 } else {
                     Color.White.copy(alpha = 0.38f)
@@ -589,7 +610,7 @@ private fun CameraControls(
                 Surface(
                     modifier = Modifier.size(64.dp),
                     shape = CircleShape,
-                    color = if (imageSelected || (hasCameraPermission && captureReady)) {
+                    color = if (hasCameraPermission && captureReady) {
                         Color.White
                     } else {
                         Color.White.copy(alpha = 0.42f)
@@ -745,33 +766,40 @@ private fun captureCameraPhoto(
 }
 
 @Composable
-private fun SelectedCameraImage(uriString: String) {
+private fun ZoomablePhoto(uri: String, fitWhole: Boolean, overlays: @Composable () -> Unit) {
     val context = LocalContext.current
-    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(
-        initialValue = null,
-        key1 = uriString,
-    ) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                loadCameraBitmap(context, uriString).asImageBitmap()
-            }.getOrNull()
-        }
+    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, uri) {
+        value = withContext(Dispatchers.IO) { runCatching { loadCameraBitmap(context, uri).asImageBitmap() }.getOrNull() }
     }
-
-    val image = bitmap
-    if (image != null) {
-        Image(
-            bitmap = image,
-            contentDescription = "Выбранное изображение",
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Fit,
-        )
-    } else {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text("Загружаю изображение…", color = Color.White)
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
+        val image = bitmap ?: return@BoxWithConstraints
+        val width = constraints.maxWidth.toFloat()
+        val height = constraints.maxHeight.toFloat()
+        if (width <= 0f || height <= 0f) return@BoxWithConstraints
+        val fit = minOf(width / image.width, height / image.height)
+        val fillZoom = maxOf(width / image.width, height / image.height) / fit
+        var zoom by remember(uri, width, height, fitWhole) { mutableStateOf(if (fitWhole) 1f else fillZoom) }
+        var shift by remember(uri, width, height, fitWhole) { mutableStateOf(Offset.Zero) }
+        Box(Modifier.fillMaxSize().pointerInput(uri, width, height, fitWhole) {
+            detectTransformGestures { center, pan, factor, _ ->
+                val next = (zoom * factor).coerceIn(1f, maxOf(6f, fillZoom * 2f))
+                val ratio = next / zoom
+                val moved = shift * ratio + (center - Offset(width / 2, height / 2)) * (1f - ratio) + pan
+                val maxX = ((image.width * fit * next - width) / 2).coerceAtLeast(0f)
+                val maxY = ((image.height * fit * next - height) / 2).coerceAtLeast(0f)
+                shift = Offset(moved.x.coerceIn(-maxX, maxX), moved.y.coerceIn(-maxY, maxY))
+                zoom = next
+            }
+        }) {
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                scaleX = zoom
+                scaleY = zoom
+                translationX = shift.x
+                translationY = shift.y
+            }) {
+                Image(image, "Выбранное изображение", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                overlays()
+            }
         }
     }
 }

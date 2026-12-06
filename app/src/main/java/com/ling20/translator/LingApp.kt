@@ -160,6 +160,8 @@ fun LingApp(
     }
 
     var section by rememberSaveable { mutableStateOf(AppSection.TRANSLATE) }
+    var photoUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val viewingPhoto = section == AppSection.CAMERA && photoUri != null
     var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
     var history by remember { mutableStateOf(historyRepository.load()) }
     var engineReady by remember { mutableStateOf(engine.isReady) }
@@ -215,13 +217,13 @@ fun LingApp(
     Scaffold(
         containerColor = ScreenBackground,
         bottomBar = {
-            BottomModes(section) { next ->
+            if (!viewingPhoto) BottomModes(section) { next ->
                 section = next
                 if (next != AppSection.SETTINGS) settingsPage = SettingsPage.ROOT
             }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
+        Box(if (viewingPhoto) Modifier.fillMaxSize() else Modifier.fillMaxSize().padding(padding)) {
             when (section) {
                 AppSection.TRANSLATE -> TranslatorScreen(
                     source = sourceOption,
@@ -315,6 +317,8 @@ fun LingApp(
                 )
 
                 AppSection.CAMERA -> CameraModeScreen(
+                    selectedImageUri = photoUri,
+                    onImageSelected = { photoUri = it },
                     defaultSource = cameraDefaultSource.language,
                     defaultTarget = cameraDefaultTarget,
                     engine = engine,

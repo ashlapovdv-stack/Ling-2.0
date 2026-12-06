@@ -30,8 +30,8 @@ android {
         minSdk = 28
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 39
-        versionName = "0.2.0-test5"
+        versionCode = 40
+        versionName = "0.2.0-test6"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -108,6 +108,7 @@ android {
         }
         create("optimized") {
             initWith(getByName("release"))
+            proguardFile("optimized-test-keep.pro")
             matchingFallbacks += "release"
             // Test updates must install over earlier builds of Ling.
             signingConfig = signingConfigs.getByName("debug")
