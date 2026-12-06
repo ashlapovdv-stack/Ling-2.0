@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -40,32 +41,63 @@ jobs:
             "ndk;29.0.14206865" \
             "cmake;3.31.6"
 
-      - name: Bundle offline OCR language data
-        shell: bash
-        run: |
-          set -euo pipefail
-          TESSDATA_COMMIT="e12c65a915945e4c28e237a9b52bc4a8f39a0cec"
-          TESSDATA_DIR="app/src/main/assets/tessdata"
-          mkdir -p "$TESSDATA_DIR"
-          for lang in eng rus chi_sim; do
-            curl --fail --location --retry 3 \
-              "https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/${TESSDATA_COMMIT}/${lang}.traineddata" \
-              --output "${TESSDATA_DIR}/${lang}.traineddata"
-            test -s "${TESSDATA_DIR}/${lang}.traineddata"
-          done
-          ls -lh "$TESSDATA_DIR"
+      - name: Prepare pinned Bergamot engine
+        run: bash tools/prepare_bergamot.sh
 
       - name: Prepare stable debug signing
         run: base64 --decode .github/ling-debug-keystore.b64 > app/ling-debug.keystore
 
-      - name: Assemble debug APK
-        run: gradle :app:assembleDebug --stacktrace
+      - name: Assemble R8-optimized APK and device tests
+        run: |
+          gradle :app:assembleOptimized :app:assembleOptimizedAndroidTest --stacktrace
+          test -s app/build/outputs/mapping/optimized/mapping.txt
 
       - name: Upload APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: ling-2-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ling-2-optimized
+          path: app/build/outputs/apk/optimized/app-optimized.apk
           if-no-files-found: error
           retention-days: 1
+
+      - name: Upload Android tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: ling-android-tests
+          path: app/build/outputs/apk/androidTest/optimized/*-androidTest.apk
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Keep R8 mapping for crash reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: ling-r8-mapping
+          path: app/build/outputs/mapping/optimized/mapping.txt
+          retention-days: 14
+
+      - name: Find previous test APK on this branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" | jq -r --arg branch "$HEAD_BRANCH" --argjson run "$GITHUB_RUN_ID" '[.artifacts[] | select(.expired == false and (.name == "ling-2-optimized" or .name == "ling-2-debug") and .workflow_run.head_branch == $branch and .workflow_run.id < $run)] | first | .id // empty')
+          if [ -n "$id" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/previous.zip"
+            unzip -p "$RUNNER_TEMP/previous.zip" '*.apk' > "$RUNNER_TEMP/previous.apk"
+          fi
+
+      - name: Fetch pinned language pack for the device test
+        run: python tools/pack_camera_models.py to-RU "$RUNNER_TEMP/Ling-camera-to-RU.zip"
+
+      - name: Enable KVM for device checks
+        run: sudo chmod 666 /dev/kvm
+
+      - name: Verify optimized APK on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash tools/test_optimized.sh
