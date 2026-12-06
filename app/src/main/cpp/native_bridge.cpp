@@ -2,6 +2,8 @@
 #include <android/log.h>
 
 #include <algorithm>
+#include <chrono>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -17,7 +19,7 @@ constexpr uint32_t CONTEXT_SIZE = 4096;
 constexpr uint32_t BATCH_SIZE = 512;
 constexpr int MAX_GENERATION_TOKENS = 1792;
 
-std::mutex g_mutex;
+std::timed_mutex g_mutex;
 llama_model * g_model = nullptr;
 const llama_vocab * g_vocab = nullptr;
 bool g_backend_initialized = false;
@@ -121,7 +123,8 @@ std::vector<llama_token> tokenize(const std::string & text) {
     return tokens;
 }
 
-std::string generate_locked(const std::string & raw_prompt, int max_tokens) {
+std::string generate_locked(const std::string & raw_prompt, int max_tokens,
+                            const std::function<void()> & check_stop, bool photo) {
     if (g_model == nullptr || g_vocab == nullptr) throw std::runtime_error("Модель не загружена");
     if (raw_prompt.empty()) throw std::runtime_error("Пустой запрос");
 
@@ -135,7 +138,7 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens) {
     }
 
     llama_context_params ctx_params = llama_context_default_params();
-    ctx_params.n_ctx = CONTEXT_SIZE;
+    ctx_params.n_ctx = photo ? static_cast<uint32_t>(prompt_tokens.size() + max_tokens + 8) : CONTEXT_SIZE;
     ctx_params.n_batch = BATCH_SIZE;
     const unsigned hw_threads = std::max(2u, std::thread::hardware_concurrency());
     const unsigned threads = std::min(4u, hw_threads);
@@ -159,6 +162,7 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens) {
 
         size_t offset = 0;
         while (offset < prompt_tokens.size()) {
+            check_stop();
             const size_t count = std::min<size_t>(BATCH_SIZE, prompt_tokens.size() - offset);
             llama_batch batch = llama_batch_get_one(prompt_tokens.data() + offset, static_cast<int32_t>(count));
             if (llama_decode(ctx, batch) != 0) {
@@ -171,9 +175,13 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens) {
         output.reserve(static_cast<size_t>(max_tokens) * 4);
 
         for (int generated = 0; generated < max_tokens; ++generated) {
+            check_stop();
             const llama_token token = llama_sampler_sample(sampler, ctx, -1);
             if (llama_vocab_is_eog(g_vocab, token)) break;
 
+            if (photo && generated + 1 == max_tokens) {
+                throw std::length_error("Модель не завершила строку в пределах лимита");
+            }
             output += token_piece(token);
 
             llama_token mutable_token = token;
@@ -197,7 +205,7 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_ling20_translator_LlamaNative_nativeLoadModel(JNIEnv * env, jobject, jstring model_path) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::timed_mutex> lock(g_mutex);
     try {
         const std::string path = from_jstring(env, model_path);
         if (path.empty()) throw std::runtime_error("Путь к модели пуст");
@@ -231,7 +239,7 @@ Java_com_ling20_translator_LlamaNative_nativeLoadModel(JNIEnv * env, jobject, js
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_ling20_translator_LlamaNative_nativeUnloadModel(JNIEnv *, jobject) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::timed_mutex> lock(g_mutex);
     free_model_locked();
 }
 
@@ -240,12 +248,26 @@ Java_com_ling20_translator_LlamaNative_nativeGenerate(
     JNIEnv * env,
     jobject,
     jstring prompt,
-    jint max_tokens
+    jint max_tokens,
+    jobject stop_requested
 ) {
-    std::lock_guard<std::mutex> lock(g_mutex);
     try {
-        const std::string result = generate_locked(from_jstring(env, prompt), max_tokens);
+        const jmethodID poll = stop_requested == nullptr ? nullptr :
+            env->GetMethodID(env->GetObjectClass(stop_requested), "getAsBoolean", "()Z");
+        if (env->ExceptionCheck()) return nullptr;
+        auto check_stop = [&] {
+            if (poll != nullptr && env->CallBooleanMethod(stop_requested, poll)) {
+                throw std::runtime_error("Обработка строки остановлена");
+            }
+        };
+        std::unique_lock<std::timed_mutex> lock(g_mutex, std::defer_lock);
+        while (!lock.try_lock_for(std::chrono::milliseconds(100))) check_stop();
+        check_stop();
+        const std::string result = generate_locked(from_jstring(env, prompt), max_tokens, check_stop, poll != nullptr);
         return env->NewStringUTF(result.c_str());
+    } catch (const std::length_error & error) {
+        throw_java(env, "java/lang/IllegalArgumentException", error.what());
+        return nullptr;
     } catch (const std::exception & error) {
         log_error(error.what());
         throw_java(env, "java/lang/IllegalStateException", error.what());

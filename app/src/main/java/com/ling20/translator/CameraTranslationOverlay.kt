@@ -22,6 +22,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.ceil
@@ -35,7 +38,6 @@ data class CameraTranslatedBlock(
 )
 
 private data class CameraTranslationCandidate(
-    val order: Int,
     val rect: Rect,
     val text: String,
     val source: Language,
@@ -50,149 +52,60 @@ private data class CameraScriptProfile(
         get() = cyrillic + latin + han
 }
 
-internal data class PhotoTranslation(val blocks: List<CameraTranslatedBlock>, val missedGroups: Int)
+internal data class PhotoTranslation(
+    val blocks: List<CameraTranslatedBlock>,
+    val processed: Int,
+    val total: Int,
+) {
+    val missed get() = processed - blocks.size
+}
+
+// Complete scalar values stay legible at their original coordinates. A label that
+// also includes a measurement still goes to the translator as a complete line.
+private val measurement = Regex(
+    """[+−-]?\d+(?:[.,]\d+)?\s*(?:mg|kg|g|µg|μg|mcg|mL|L|kJ|J|kcal|cal|mm|cm|km|m|mV|V|mA|A|kW|W|Hz|°[CF]|кг|мг|г|мл|кДж|ккал)""",
+    RegexOption.IGNORE_CASE,
+)
 
 internal suspend fun translateCameraOcrBlocks(
     engine: TranslationEngine,
     result: CameraOcrResult,
     explicitSource: Language?,
     target: Language,
-): PhotoTranslation = withContext(Dispatchers.Default) {
+    onProgress: (PhotoTranslation) -> Unit,
+) {
     check(engine.isReady) { "Локальная модель не загружена" }
-
-    val candidates = result.lines.mapIndexedNotNull { index, line ->
+    val candidates = result.lines.mapNotNull { line ->
         val clean = line.best.text.trim()
         val source = explicitSource ?: detectCameraBlockLanguage(cameraScriptProfile(clean))
-        if (source == null || source == target || clean.none(Char::isLetter)) return@mapIndexedNotNull null
-        CameraTranslationCandidate(index, line.rect, clean, source)
+        if (source == null || source == target || clean.none(Char::isLetter) || measurement.matches(clean)) null
+        else CameraTranslationCandidate(line.rect, clean, source)
     }
-
-    val translatedByOrder = mutableMapOf<Int, CameraTranslatedBlock>()
-    var lastFailure: Throwable? = null
-    var attempted = 0
-
-    candidates.groupBy { it.source }.forEach { (source, sourceCandidates) ->
-        val groups = buildCameraTranslationGroups(sourceCandidates)
-        if (groups.isEmpty()) return@forEach
-
-        attempted += groups.size
-        val sourceTexts = groups.map { chunk ->
-            chunk.joinToString("\n") { it.text }
-        }
-
-        val batchOutputs: List<String>? = runCatching {
-            if (sourceTexts.size == 1) {
-                listOf(engine.translate(sourceTexts.first(), source, target))
-            } else {
-                engine.translateBatch(
-                    texts = sourceTexts,
-                    source = source,
-                    target = target,
-                )
-            }
-        }.onFailure { error ->
-            lastFailure = error
-        }.getOrNull()
-
-        val unresolved = mutableListOf<Int>()
-        groups.forEachIndexed { index, chunk ->
-            val sourceText = sourceTexts[index]
-            val output = batchOutputs
-                ?.getOrNull(index)
-                ?.let(::cleanCameraTranslation)
-                .orEmpty()
-
-            if (isUsableCameraTranslation(output, sourceText, target)) {
-                addTranslatedChunk(
-                    destination = translatedByOrder,
-                    chunk = chunk,
-                    sourceText = sourceText,
-                    output = output,
-                )
-            } else {
-                unresolved += index
-            }
-        }
-
-        // Batch markers are not fully reliable with small local models. Retry only
-        // the rejected spatial groups, never every OCR line. This gives Chinese a
-        // real translation fallback without returning to dozens of generations.
-        unresolved.forEach { index ->
-            val chunk = groups[index]
-            val sourceText = sourceTexts[index]
-            runCatching {
-                engine.translate(sourceText, source, target).trim()
-            }.onSuccess { rawOutput ->
-                val output = cleanCameraTranslation(rawOutput)
-                if (isUsableCameraTranslation(output, sourceText, target)) {
-                    addTranslatedChunk(
-                        destination = translatedByOrder,
-                        chunk = chunk,
-                        sourceText = sourceText,
-                        output = output,
-                    )
+    val blocks = mutableListOf<CameraTranslatedBlock>()
+    onProgress(PhotoTranslation(emptyList(), 0, candidates.size))
+    candidates.forEachIndexed { index, line ->
+        val output = withContext(Dispatchers.Default) {
+            val context = currentCoroutineContext()
+            val started = System.nanoTime()
+            fun timedOut() = System.nanoTime() - started >= 60_000_000_000L
+            try {
+                val raw = engine.translatePhotoLine(line.text, line.source, target) {
+                    !context.isActive || timedOut()
                 }
-            }.onFailure { error ->
-                lastFailure = error
+                context.ensureActive()
+                cleanCameraTranslation(raw)
+            } catch (error: RuntimeException) {
+                context.ensureActive()
+                if (timedOut()) throw IllegalStateException("Модель не завершила строку за 60 с", error)
+                if (error !is IllegalArgumentException) throw error
+                ""
             }
         }
+        if (isUsableCameraTranslation(output, line.text, target)) {
+            blocks += CameraTranslatedBlock(line.rect, line.text, output)
+        }
+        onProgress(PhotoTranslation(blocks.toList(), index + 1, candidates.size))
     }
-
-    if (translatedByOrder.isEmpty() && attempted > 0 && lastFailure != null) {
-        throw lastFailure!!
-    }
-
-    val translated = translatedByOrder
-        .toSortedMap()
-        .values
-        .toList()
-
-    PhotoTranslation(translated, attempted - translated.size)
-}
-
-private fun addTranslatedChunk(
-    destination: MutableMap<Int, CameraTranslatedBlock>,
-    chunk: List<CameraTranslationCandidate>,
-    sourceText: String,
-    output: String,
-) {
-    if (chunk.isEmpty()) return
-    val first = chunk.minBy { it.order }
-    destination[first.order] = CameraTranslatedBlock(
-        rect = unionCameraRects(chunk.map { it.rect }),
-        originalText = sourceText,
-        translatedText = output,
-    )
-}
-
-private fun buildCameraTranslationGroups(
-    candidates: List<CameraTranslationCandidate>,
-): List<List<CameraTranslationCandidate>> {
-    val sorted = candidates.sortedWith(
-        compareBy<CameraTranslationCandidate> { it.rect.top }.thenBy { it.rect.left },
-    )
-    if (sorted.isEmpty()) return emptyList()
-
-    val groups = mutableListOf<MutableList<CameraTranslationCandidate>>()
-    for (line in sorted) {
-        val group = groups.lastOrNull()
-        val previous = group?.lastOrNull()?.rect
-        val gap = previous?.let { line.rect.top - it.bottom }
-        if (group != null && previous != null && gap != null &&
-            gap in 0..min(previous.height(), line.rect.height()) &&
-            kotlin.math.abs(line.rect.left - previous.left) < min(previous.height(), line.rect.height()) &&
-            group.size < 4) {
-            group.add(line)
-        } else groups.add(mutableListOf(line))
-    }
-    return groups
-}
-
-private fun unionCameraRects(rects: List<Rect>): Rect {
-    if (rects.isEmpty()) return Rect()
-    val result = Rect(rects.first())
-    rects.drop(1).forEach(result::union)
-    return result
 }
 
 private fun cameraScriptProfile(text: String): CameraScriptProfile {
@@ -271,7 +184,7 @@ internal fun CameraTranslationOverlay(
 ) {
     if (result.imageWidth <= 0 || result.imageHeight <= 0 || translations.isEmpty()) return
 
-    var opened by remember(translations) { mutableStateOf<CameraTranslatedBlock?>(null) }
+    var opened by remember(result) { mutableStateOf<CameraTranslatedBlock?>(null) }
     opened?.let { block ->
         AlertDialog(onDismissRequest = { opened = null }, title = { Text("Перевод") },
             text = { Text(block.originalText + "\n\n" + block.translatedText, Modifier.verticalScroll(rememberScrollState())) },

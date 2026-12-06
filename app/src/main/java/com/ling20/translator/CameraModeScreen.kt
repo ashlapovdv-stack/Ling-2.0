@@ -65,6 +65,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -123,7 +125,8 @@ internal fun CameraModeScreen(
     var layer by rememberSaveable(selectedImageUri) { mutableStateOf("Перевод") }
     var ocrRunning by remember { mutableStateOf(false) }
     var ocrError by rememberSaveable { mutableStateOf<String?>(null) }
-    var translatedBlocks by remember { mutableStateOf<List<CameraTranslatedBlock>>(emptyList()) }
+    var progress by remember { mutableStateOf(PhotoTranslation(emptyList(), 0, 0)) }
+    var translationJob by remember { mutableStateOf<Job?>(null) }
     var translationRunning by remember { mutableStateOf(false) }
     var translationError by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -180,7 +183,7 @@ internal fun CameraModeScreen(
 
     LaunchedEffect(ocrResult, source.language, target, modelReady) {
         val result = ocrResult
-        translatedBlocks = emptyList()
+        progress = PhotoTranslation(emptyList(), 0, 0)
         translationError = null
 
         if (result == null || result.lines.isEmpty()) {
@@ -193,6 +196,7 @@ internal fun CameraModeScreen(
             return@LaunchedEffect
         }
 
+        translationJob = coroutineContext.job
         translationRunning = true
         runCatching {
             translateCameraOcrBlocks(
@@ -200,14 +204,14 @@ internal fun CameraModeScreen(
                 result = result,
                 explicitSource = source.language,
                 target = target,
+                onProgress = { progress = it },
             )
-        }.onSuccess { translated ->
-            translatedBlocks = translated.blocks
-            if (translated.missedGroups > 0) {
-                translationError = "Часть текста осталась без перевода. Пропущено групп: ${translated.missedGroups}"
+        }.onSuccess {
+            if (progress.missed > 0) {
+                translationError = "Без перевода: ${progress.missed} из ${progress.total} строк"
             }
         }.onFailure { error ->
-            translationError = "Ошибка перевода: ${error.message ?: "неизвестная ошибка"}"
+            translationError = "Перевод прерван. Обработано ${progress.processed} из ${progress.total}. ${error.message.orEmpty()}"
         }
         translationRunning = false
     }
@@ -221,10 +225,10 @@ internal fun CameraModeScreen(
             selectedImageUri != null -> {
                 SelectedCameraImage(selectedImageUri!!)
                 ocrResult?.let { result ->
-                    if (layer == "Перевод" && translatedBlocks.isNotEmpty()) {
+                    if (layer == "Перевод" && progress.blocks.isNotEmpty()) {
                         CameraTranslationOverlay(
                             result = result,
-                            translations = translatedBlocks,
+                            translations = progress.blocks,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else if (layer == "Рамки") {
@@ -352,9 +356,16 @@ internal fun CameraModeScreen(
                         )
                     }
                     Text(
-                        if (translationRunning) "Перевожу текст на изображении…" else translationError!!,
+                        if (translationRunning) "Обработано строк: ${progress.processed} из ${progress.total}" else translationError.orEmpty(),
                         style = MaterialTheme.typography.labelMedium,
                     )
+                    if (translationRunning) {
+                        androidx.compose.material3.TextButton(onClick = {
+                            translationJob?.cancel()
+                            translationRunning = false
+                            translationError = "Остановлено. Обработано ${progress.processed} из ${progress.total} строк"
+                        }) { Text("Стоп", color = Color.White) }
+                    }
                 }
             }
         }
