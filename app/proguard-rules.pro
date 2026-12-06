@@ -1,4 +1,5 @@
-# Ling 2.0 release rules.
-# JNI keep rules for llama.cpp bindings will be added with the inference module.
+# llama.cpp resolves these entry points by their JNI names.
+-keep class com.ling20.translator.LlamaNative { native <methods>; }
 
+# ONNX Runtime accesses its Java classes and members through JNI.
 -keep class ai.onnxruntime.** { *; }

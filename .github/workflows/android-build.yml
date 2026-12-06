@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   build:
@@ -43,15 +44,17 @@ jobs:
       - name: Prepare stable debug signing
         run: base64 --decode .github/ling-debug-keystore.b64 > app/ling-debug.keystore
 
-      - name: Assemble debug APK
-        run: gradle :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
+      - name: Assemble R8-optimized APK and device tests
+        run: |
+          gradle :app:assembleOptimized :app:assembleOptimizedAndroidTest --stacktrace
+          test -s app/build/outputs/mapping/optimized/mapping.txt
 
       - name: Upload APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: ling-2-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ling-2-optimized
+          path: app/build/outputs/apk/optimized/app-optimized.apk
           if-no-files-found: error
           retention-days: 1
 
@@ -59,6 +62,36 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ling-android-tests
-          path: app/build/outputs/apk/androidTest/debug/*-androidTest.apk
+          path: app/build/outputs/apk/androidTest/optimized/*-androidTest.apk
           if-no-files-found: error
           retention-days: 1
+
+      - name: Keep R8 mapping for crash reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: ling-r8-mapping
+          path: app/build/outputs/mapping/optimized/mapping.txt
+          retention-days: 14
+
+      - name: Find previous test APK on this branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100" | jq -r --arg branch "$HEAD_BRANCH" --argjson run "$GITHUB_RUN_ID" '[.artifacts[] | select(.expired == false and (.name == "ling-2-optimized" or .name == "ling-2-debug") and .workflow_run.head_branch == $branch and .workflow_run.id < $run)] | first | .id // empty')
+          if [ -n "$id" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/previous.zip"
+            unzip -p "$RUNNER_TEMP/previous.zip" '*.apk' > "$RUNNER_TEMP/previous.apk"
+          fi
+
+      - name: Enable KVM for device checks
+        run: sudo chmod 666 /dev/kvm
+
+      - name: Verify optimized APK on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash tools/test_optimized.sh

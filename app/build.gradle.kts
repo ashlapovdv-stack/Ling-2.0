@@ -30,8 +30,8 @@ android {
         minSdk = 28
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 37
-        versionName = "0.2.0-test3"
+        versionCode = 38
+        versionName = "0.2.0-test4"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -93,16 +93,24 @@ android {
         }
     }
 
+    testBuildType = "optimized"
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("optimized") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            // Test updates must install over earlier builds of Ling.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 }
