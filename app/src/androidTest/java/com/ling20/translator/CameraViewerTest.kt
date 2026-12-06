@@ -58,7 +58,7 @@ class CameraViewerTest {
             Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(Uri.fromFile(image))), true)
         try {
             click("Камера")
-            click("Галерея")
+            click("Выбрать изображение из галереи")
             awaitNode("Вернуться к камере")
             val photo = awaitNode("Выбранное изображение")
             val bounds = Rect().also(photo::getBoundsInScreen)
