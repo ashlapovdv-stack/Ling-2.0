@@ -107,7 +107,21 @@ android {
     }
 }
 
+val preparePhotoModels = tasks.register<Exec>("preparePhotoModels") {
+    val script = rootProject.file("tools/prepare_ocr.py")
+    inputs.file(script)
+    val weights = listOf("ch_PP-OCRv5_det_mobile", "eslav_PP-OCRv5_rec_mobile", "ch_PP-OCRv5_rec_mobile")
+    outputs.files(weights.map { file("src/main/assets/models/$it.onnx") })
+    val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    commandLine(python, script.absolutePath)
+}
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn(preparePhotoModels)
+}
+
 tasks.named("preBuild").configure {
+    dependsOn(preparePhotoModels)
     dependsOn(prepareLauncherIcon)
 }
 

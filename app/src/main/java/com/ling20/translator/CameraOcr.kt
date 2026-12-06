@@ -18,8 +18,8 @@ import java.nio.FloatBuffer
 import kotlin.math.*
 
 internal data class Reading(val text: String, val confidence: Float, val model: String)
-internal data class PhotoRegion(val box: OCRBox, val readings: List<Reading>, val scale: Int) {
-    val best = readings.maxBy { it.confidence }
+internal data class PhotoRegion(val box: OCRBox, val readings: List<Reading>, val scale: Int,
+    val best: Reading = readings.maxBy { it.confidence }) {
     val rect = Rect(floor(box.points.minOf { it.x }).toInt(), floor(box.points.minOf { it.y }).toInt(),
         ceil(box.points.maxOf { it.x }).toInt(), ceil(box.points.maxOf { it.y }).toInt())
 }
@@ -96,19 +96,44 @@ internal object CameraOcrEngine {
                         }
                     }
                 }
+                val resolved = resolveScripts(regions)
                 val accepted = mutableListOf<PhotoRegion>()
-                for (region in regions.sortedByDescending { it.best.confidence }) {
+                for (region in resolved.sortedByDescending { it.best.confidence }) {
                     if (region.best.text.isNotBlank() && region.best.confidence >= 0.5f &&
                         accepted.none { sameRegion(region.rect, it.rect) }) accepted += region
                 }
                 val byBox = accepted.associateBy { it.box }
                 val ordered = BoxSorter.sortInReadingOrder(byBox.keys.toList()).map(byBox::getValue)
-                CameraOcrResult(width, height, regions, ordered, android.os.SystemClock.elapsedRealtime() - start)
+                CameraOcrResult(width, height, resolved, ordered, android.os.SystemClock.elapsedRealtime() - start)
             } finally {
                 models.values.forEach { it.close() }
                 image.release()
             }
         }
+
+    // Both alphabets contain Latin and digits. A Latin lookalike returned by the
+    // Chinese reader is weak evidence against a Cyrillic reading on a Russian page.
+    private fun resolveScripts(regions: List<PhotoRegion>): List<PhotoRegion> {
+        val votes = regions.filter { it.scale == 960 }.mapNotNull { region ->
+            val reading = region.best
+            reading.model.takeIf { reading.confidence >= 0.8f && reading.hasNativeScript() }
+        }.groupingBy { it }.eachCount()
+        val preferred = votes.keys.singleOrNull() ?: return regions
+        return regions.map { region ->
+            val local = region.readings.firstOrNull { it.model == preferred }
+            if (local != null && local.confidence >= 0.8f &&
+                !region.best.hasNativeScript() && region.best.confidence - local.confidence <= 0.1f) {
+                region.copy(best = local)
+            } else region
+        }
+    }
+
+    private fun Reading.hasNativeScript() = text.any {
+        Character.UnicodeScript.of(it.code) == when (model) {
+            "ch" -> Character.UnicodeScript.HAN
+            else -> Character.UnicodeScript.CYRILLIC
+        }
+    }
 
     private fun detect(image: Mat, detector: OfflineModel, scale: Int): List<OCRBox> {
         val input = DetPreprocessor.preprocess(image, scale, "resize_long", scale, "BGR")

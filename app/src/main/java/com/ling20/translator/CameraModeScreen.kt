@@ -202,7 +202,10 @@ internal fun CameraModeScreen(
                 target = target,
             )
         }.onSuccess { translated ->
-            translatedBlocks = translated
+            translatedBlocks = translated.blocks
+            if (translated.missedGroups > 0) {
+                translationError = "Часть текста осталась без перевода. Пропущено групп: ${translated.missedGroups}"
+            }
         }.onFailure { error ->
             translationError = "Ошибка перевода: ${error.message ?: "неизвестная ошибка"}"
         }

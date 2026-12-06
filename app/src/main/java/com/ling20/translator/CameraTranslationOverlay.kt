@@ -50,12 +50,14 @@ private data class CameraScriptProfile(
         get() = cyrillic + latin + han
 }
 
+internal data class PhotoTranslation(val blocks: List<CameraTranslatedBlock>, val missedGroups: Int)
+
 internal suspend fun translateCameraOcrBlocks(
     engine: TranslationEngine,
     result: CameraOcrResult,
     explicitSource: Language?,
     target: Language,
-): List<CameraTranslatedBlock> = withContext(Dispatchers.Default) {
+): PhotoTranslation = withContext(Dispatchers.Default) {
     check(engine.isReady) { "Локальная модель не загружена" }
 
     val candidates = result.lines.mapIndexedNotNull { index, line ->
@@ -73,7 +75,7 @@ internal suspend fun translateCameraOcrBlocks(
         val groups = buildCameraTranslationGroups(sourceCandidates)
         if (groups.isEmpty()) return@forEach
 
-        attempted += sourceCandidates.size
+        attempted += groups.size
         val sourceTexts = groups.map { chunk ->
             chunk.joinToString("\n") { it.text }
         }
@@ -145,7 +147,7 @@ internal suspend fun translateCameraOcrBlocks(
         .values
         .toList()
 
-    translated
+    PhotoTranslation(translated, attempted - translated.size)
 }
 
 private fun addTranslatedChunk(

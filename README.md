@@ -129,4 +129,4 @@ The project builds for `arm64-v8a` using Java 17, stable Android API 36, Android
 ## Privacy / offline principle
 
 The Android manifest does not request Internet access. Translation, model loading, history, speech input/TTS and OCR are designed to work locally on the device.
-For local builds run `python3 tools/prepare_ocr.py` before assembling. This downloads approximately 29 MB of ONNX weights at build time. Upstream Android geometry and preprocessing are attributed in `third_party/paddle-ocr/NOTICE`.
+Local builds require Python 3. Gradle runs `tools/prepare_ocr.py` to download approximately 29 MB of ONNX weights at build time. Upstream Android geometry and preprocessing are attributed in `third_party/paddle-ocr/NOTICE`.

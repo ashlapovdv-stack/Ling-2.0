@@ -40,9 +40,6 @@ jobs:
             "ndk;29.0.14206865" \
             "cmake;3.31.6"
 
-      - name: Prepare pinned offline OCR models
-        run: python3 tools/prepare_ocr.py
-
       - name: Prepare stable debug signing
         run: base64 --decode .github/ling-debug-keystore.b64 > app/ling-debug.keystore
 

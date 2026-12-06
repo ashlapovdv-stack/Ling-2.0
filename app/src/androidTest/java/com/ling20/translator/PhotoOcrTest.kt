@@ -20,7 +20,7 @@ class PhotoOcrTest {
             lines.forEachIndexed { i, text -> canvas.drawText(text, 28f, 52f + 75f * i, pen) }
             file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
             image.recycle()
-            val result = CameraOcrEngine.recognize(context, file.toURI().toString(), Language.RUSSIAN)
+            val result = CameraOcrEngine.recognize(context, file.toURI().toString(), null)
             assertEquals(lines, result.lines.map { it.best.text })
         } finally { file.delete() }
     }
