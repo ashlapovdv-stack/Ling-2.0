@@ -46,7 +46,7 @@ private class OfflineModel(context: Context, name: String) : AutoCloseable {
         env.createSession(bytes, options)
     }
     val alphabet by lazy {
-        session.metadata.customMetadata.getValue("character").trimEnd('\n').split('\n') + " "
+        context.assets.open("ocr/$name.txt").bufferedReader(Charsets.UTF_8).use { it.readLines() }
     }
     fun infer(data: FloatArray, shape: LongArray): Pair<FloatArray, LongArray> =
         OnnxTensor.createTensor(env, FloatBuffer.wrap(data), shape).use { input ->
@@ -87,6 +87,7 @@ internal object CameraOcrEngine {
                                 val input = RecPreprocessor.preprocessBatch(listOf(crop))
                                 val readings = models.map { (script, model) ->
                                     val (data, shape) = model.infer(input.tensorData, input.shape)
+                                    check(shape.last() == model.alphabet.size.toLong() + 1) { "Словарь OCR несовместим с моделью $script" }
                                     val (text, confidence) = CTCDecoder.decode(data, shape, model.alphabet).single()
                                     Reading(text, confidence, script)
                                 }
@@ -100,7 +101,8 @@ internal object CameraOcrEngine {
                     if (region.best.text.isNotBlank() && region.best.confidence >= 0.5f &&
                         accepted.none { sameRegion(region.rect, it.rect) }) accepted += region
                 }
-                val ordered = accepted.sortedWith(compareBy({ it.rect.top }, { it.rect.left }))
+                val byBox = accepted.associateBy { it.box }
+                val ordered = BoxSorter.sortInReadingOrder(byBox.keys.toList()).map(byBox::getValue)
                 CameraOcrResult(width, height, regions, ordered, android.os.SystemClock.elapsedRealtime() - start)
             } finally {
                 models.values.forEach { it.close() }
@@ -119,6 +121,8 @@ internal object CameraOcrEngine {
         val intersection = Rect(a)
         if (!intersection.intersect(b)) return false
         val common = intersection.width() * intersection.height()
-        return common >= 0.55f * (a.width() * a.height() + b.width() * b.height() - common)
+        val candidateArea = a.width() * a.height()
+        val union = a.width() * a.height() + b.width() * b.height() - common
+        return common >= 0.55f * union || common >= 0.85f * candidateArea
     }
 }

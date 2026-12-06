@@ -9,7 +9,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -264,6 +269,12 @@ internal fun CameraTranslationOverlay(
 ) {
     if (result.imageWidth <= 0 || result.imageHeight <= 0 || translations.isEmpty()) return
 
+    var opened by remember(translations) { mutableStateOf<CameraTranslatedBlock?>(null) }
+    opened?.let { block ->
+        AlertDialog(onDismissRequest = { opened = null }, title = { Text("Перевод") },
+            text = { Text(block.originalText + "\n\n" + block.translatedText, Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { opened = null }) { Text("Закрыть") } })
+    }
     BoxWithConstraints(modifier = modifier) {
         val density = LocalDensity.current
         val containerWidthPx = with(density) { maxWidth.toPx() }
@@ -321,6 +332,7 @@ internal fun CameraTranslationOverlay(
                 modifier = Modifier
                     .offset(x = left, y = top)
                     .width(width)
+                    .clickable { opened = block }
                     .heightIn(min = minHeight, max = maxHeight),
                 shape = RoundedCornerShape(5.dp),
                 color = Color.White.copy(alpha = 0.94f),
