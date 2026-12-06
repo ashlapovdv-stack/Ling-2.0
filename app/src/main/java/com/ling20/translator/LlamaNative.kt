@@ -14,6 +14,8 @@ internal object LlamaNative {
     fun generate(prompt: String, maxTokens: Int, stopRequested: BooleanSupplier? = null): String =
         nativeGenerate(prompt, maxTokens, stopRequested)
 
+    external fun releasePhotoContext()
+
     private external fun nativeLoadModel(modelPath: String)
     private external fun nativeUnloadModel()
     private external fun nativeGenerate(prompt: String, maxTokens: Int, stopRequested: BooleanSupplier?): String

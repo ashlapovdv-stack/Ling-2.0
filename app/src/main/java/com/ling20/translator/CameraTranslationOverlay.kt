@@ -1,33 +1,31 @@
 package com.ling20.translator
 
 import android.graphics.Rect
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.ceil
+import kotlin.math.roundToInt
 import kotlin.math.max
 import kotlin.math.min
 
@@ -190,115 +188,33 @@ internal fun CameraTranslationOverlay(
             text = { Text(block.originalText + "\n\n" + block.translatedText, Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton(onClick = { opened = null }) { Text("Закрыть") } })
     }
-    BoxWithConstraints(modifier = modifier) {
+    BoxWithConstraints(modifier) {
         val density = LocalDensity.current
-        val containerWidthPx = with(density) { maxWidth.toPx() }
-        val containerHeightPx = with(density) { maxHeight.toPx() }
-        val scale = min(
-            containerWidthPx / result.imageWidth.toFloat(),
-            containerHeightPx / result.imageHeight.toFloat(),
-        )
-        val displayedWidth = result.imageWidth * scale
-        val displayedHeight = result.imageHeight * scale
-        val imageOffsetX = (containerWidthPx - displayedWidth) / 2f
-        val imageOffsetY = (containerHeightPx - displayedHeight) / 2f
-        val imageRightPx = imageOffsetX + displayedWidth
-        val minCardWidthPx = with(density) { 42.dp.toPx() }
-
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val scale = min(width.toFloat() / result.imageWidth, height.toFloat() / result.imageHeight)
+        val dx = (width - result.imageWidth * scale) / 2
+        val dy = (height - result.imageHeight * scale) / 2
+        val slots = remember(result) {
+            val rects = result.lines.map { it.rect }
+            rects.associateWith { photoLabelSlot(it, rects, result.imageWidth, result.imageHeight) }
+        }
         translations.forEach { block ->
-            if (
-                block.translatedText.isBlank() ||
-                block.rect.width() <= 0 ||
-                block.rect.height() <= 0
-            ) {
-                return@forEach
+            val rect = slots[block.rect] ?: return@forEach
+            if (rect.isEmpty || scale <= 0f) return@forEach
+            val layout = remember(rect, scale, density, block.translatedText) {
+                fitPhotoLabel(block.translatedText, (rect.width() * scale).toInt().coerceAtLeast(1),
+                    (rect.height() * scale).toInt().coerceAtLeast(1), with(density) { 14.dp.toPx() })
             }
-
-            val leftPx = imageOffsetX + block.rect.left * scale
-            val topPx = imageOffsetY + block.rect.top * scale
-            val sourceWidthPx = block.rect.width() * scale
-            val sourceHeightPx = block.rect.height() * scale
-            val availableWidthPx = (imageRightPx - leftPx).coerceAtLeast(1f)
-            val desiredWidthPx = max(minCardWidthPx, sourceWidthPx * CARD_WIDTH_EXPANSION)
-            val maxWidthPx = min(displayedWidth * CARD_MAX_IMAGE_WIDTH_FRACTION, availableWidthPx)
-            val cardWidthPx = min(desiredWidthPx, maxWidthPx).coerceAtLeast(
-                min(sourceWidthPx, availableWidthPx),
-            )
-
-            val left = with(density) { leftPx.toDp() }
-            val top = with(density) { topPx.toDp() }
-            val width = with(density) { cardWidthPx.toDp() }
-            val sourceHeight = with(density) { sourceHeightPx.toDp() }
-            val minHeightValue = sourceHeight.value.coerceIn(MIN_CARD_HEIGHT_DP, MAX_MIN_CARD_HEIGHT_DP)
-            val maxHeightValue = max(
-                minHeightValue,
-                min(sourceHeight.value * CARD_MAX_HEIGHT_FACTOR, CARD_ABSOLUTE_MAX_HEIGHT_DP),
-            )
-            val minHeight = minHeightValue.dp
-            val maxHeight = maxHeightValue.dp
-            val fontSp = estimateOverlayFontSp(
-                widthDp = width.value,
-                sourceHeightDp = sourceHeight.value,
-                maxHeightDp = maxHeight.value,
-                translatedText = block.translatedText,
-            )
-
-            Surface(
-                modifier = Modifier
-                    .offset(x = left, y = top)
-                    .width(width)
-                    .clickable { opened = block }
-                    .heightIn(min = minHeight, max = maxHeight),
-                shape = RoundedCornerShape(5.dp),
-                color = Color.White.copy(alpha = 0.94f),
-                contentColor = Color(0xFF14202B),
-                shadowElevation = 1.dp,
-            ) {
-                Text(
-                    text = block.translatedText,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                    fontSize = fontSp.sp,
-                    lineHeight = (fontSp * 1.06f).sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = CARD_MAX_LINES,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            val x = (dx + rect.left * scale).roundToInt()
+            val y = (dy + rect.top * scale + (rect.height() * scale - layout.height) / 2).roundToInt()
+            Canvas(Modifier.offset { IntOffset(x, y) }
+                .size(with(density) { layout.width.toDp() }, with(density) { layout.height.toDp() })
+                .semantics { contentDescription = block.translatedText }
+                .clickable { opened = block }) {
+                drawRect(Color.White.copy(alpha = 0.96f))
+                layout.draw(drawContext.canvas.nativeCanvas)
             }
         }
     }
 }
-
-private fun estimateOverlayFontSp(
-    widthDp: Float,
-    sourceHeightDp: Float,
-    maxHeightDp: Float,
-    translatedText: String,
-): Float {
-    val boundedSourceHeight = min(sourceHeightDp, FONT_GEOMETRY_HEIGHT_CAP_DP)
-    val geometryLimit = (boundedSourceHeight * 0.58f).coerceIn(MIN_FONT_SP, MAX_FONT_SP)
-    val contentLength = translatedText.count { !it.isWhitespace() }.coerceAtLeast(1)
-
-    var size = geometryLimit
-    while (size > MIN_FONT_SP) {
-        val estimatedCharWidth = size * 0.53f
-        val charsPerLine = max(1, (widthDp / estimatedCharWidth).toInt())
-        val estimatedLines = ceil(contentLength.toDouble() / charsPerLine.toDouble()).toInt()
-            .coerceAtLeast(1)
-        if (estimatedLines <= CARD_MAX_LINES && estimatedLines * size * 1.06f <= maxHeightDp) {
-            break
-        }
-        size -= 0.5f
-    }
-    return size.coerceIn(MIN_FONT_SP, MAX_FONT_SP)
-}
-
-private const val CARD_WIDTH_EXPANSION = 1.10f
-private const val CARD_MAX_IMAGE_WIDTH_FRACTION = 0.72f
-private const val CARD_MAX_HEIGHT_FACTOR = 1.25f
-private const val CARD_MAX_LINES = 6
-private const val MIN_CARD_HEIGHT_DP = 13f
-private const val MAX_MIN_CARD_HEIGHT_DP = 44f
-private const val CARD_ABSOLUTE_MAX_HEIGHT_DP = 104f
-private const val FONT_GEOMETRY_HEIGHT_CAP_DP = 28f
-private const val MIN_FONT_SP = 8.0f
-private const val MAX_FONT_SP = 16.0f

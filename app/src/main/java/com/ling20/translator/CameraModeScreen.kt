@@ -1,5 +1,11 @@
 package com.ling20.translator
 
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import android.os.SystemClock
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -127,6 +133,7 @@ internal fun CameraModeScreen(
     var ocrError by rememberSaveable { mutableStateOf<String?>(null) }
     var progress by remember { mutableStateOf(PhotoTranslation(emptyList(), 0, 0)) }
     var translationJob by remember { mutableStateOf<Job?>(null) }
+    var translationMs by remember { mutableStateOf<Long?>(null) }
     var translationRunning by remember { mutableStateOf(false) }
     var translationError by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -185,6 +192,7 @@ internal fun CameraModeScreen(
         val result = ocrResult
         progress = PhotoTranslation(emptyList(), 0, 0)
         translationError = null
+        translationMs = null
 
         if (result == null || result.lines.isEmpty()) {
             translationRunning = false
@@ -196,20 +204,25 @@ internal fun CameraModeScreen(
             return@LaunchedEffect
         }
 
+        val started = SystemClock.elapsedRealtime()
         translationJob = coroutineContext.job
         translationRunning = true
         runCatching {
-            translateCameraOcrBlocks(
-                engine = engine,
-                result = result,
-                explicitSource = source.language,
-                target = target,
-                onProgress = { progress = it },
-            )
-        }.onSuccess {
-            if (progress.missed > 0) {
-                translationError = "Без перевода: ${progress.missed} из ${progress.total} строк"
+            try {
+                translateCameraOcrBlocks(
+                    engine = engine,
+                    result = result,
+                    explicitSource = source.language,
+                    target = target,
+                    onProgress = { progress = it },
+                )
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Default) {
+                    LlamaNative.releasePhotoContext()
+                }
             }
+        }.onSuccess {
+            translationMs = SystemClock.elapsedRealtime() - started
         }.onFailure { error ->
             translationError = "Перевод прерван. Обработано ${progress.processed} из ${progress.total}. ${error.message.orEmpty()}"
         }
@@ -223,20 +236,36 @@ internal fun CameraModeScreen(
     ) {
         when {
             selectedImageUri != null -> {
-                SelectedCameraImage(selectedImageUri!!)
-                ocrResult?.let { result ->
-                    if (layer == "Перевод" && progress.blocks.isNotEmpty()) {
-                        CameraTranslationOverlay(
-                            result = result,
-                            translations = progress.blocks,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else if (layer == "Рамки") {
-                        PhotoInspector(
-                            uri = selectedImageUri!!,
-                            result = result,
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                Column(Modifier.fillMaxSize().padding(top = 72.dp, bottom = 147.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (cameraError == null) CameraOcrStatus(ocrRunning, ocrResult, ocrError, Modifier)
+                    if (layer == "Перевод" && (translationRunning || translationError != null || translationMs != null)) {
+                        Row(verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val status = when {
+                                translationRunning -> "Обработано строк: ${progress.processed} из ${progress.total}"
+                                translationError != null -> translationError.orEmpty()
+                                else -> "Переведено ${progress.blocks.size} из ${progress.total} · " +
+                                    String.format(java.util.Locale.getDefault(), "%.1f с", (translationMs ?: 0L) / 1000.0)
+                            }
+                            Text(status, color = Color.White, style = MaterialTheme.typography.labelMedium)
+                            if (translationRunning) androidx.compose.material3.TextButton(onClick = {
+                                translationJob?.cancel()
+                                translationRunning = false
+                                translationError = "Остановлено. Обработано ${progress.processed} из ${progress.total}"
+                            }) { Text("Стоп", color = Color.White) }
+                        }
+                    }
+                    val uri = selectedImageUri!!
+                    ZoomablePhoto(uri) {
+                        SelectedCameraImage(uri)
+                        ocrResult?.let { result ->
+                            if (layer == "Перевод" && progress.blocks.isNotEmpty()) {
+                                CameraTranslationOverlay(result, progress.blocks, Modifier.fillMaxSize())
+                            } else if (layer == "Рамки") {
+                                PhotoInspector(result, uri, Modifier.fillMaxSize())
+                            }
+                        }
                     }
                 }
             }
@@ -267,7 +296,7 @@ internal fun CameraModeScreen(
             }
         }
 
-        Box(
+        if (selectedImageUri == null) Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -323,53 +352,7 @@ internal fun CameraModeScreen(
             }
         }
 
-        if (selectedImageUri != null && cameraError == null) {
-            CameraOcrStatus(
-                running = ocrRunning,
-                result = ocrResult,
-                error = ocrError,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 78.dp, start = 18.dp, end = 18.dp),
-            )
-        }
-
-        if (selectedImageUri != null && layer == "Перевод" && (translationRunning || translationError != null)) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 120.dp, start = 18.dp, end = 18.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = if (translationError != null) Color(0xD9B42318) else CameraOverlayStrong,
-                contentColor = Color.White,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (translationRunning) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
-                            color = Color.White,
-                        )
-                    }
-                    Text(
-                        if (translationRunning) "Обработано строк: ${progress.processed} из ${progress.total}" else translationError.orEmpty(),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    if (translationRunning) {
-                        androidx.compose.material3.TextButton(onClick = {
-                            translationJob?.cancel()
-                            translationRunning = false
-                            translationError = "Остановлено. Обработано ${progress.processed} из ${progress.total} строк"
-                        }) { Text("Стоп", color = Color.White) }
-                    }
-                }
-            }
-        }
-        Box(
+        if (selectedImageUri == null) Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -427,6 +410,31 @@ internal fun CameraModeScreen(
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 24.dp, vertical = 18.dp),
         )
+    }
+}
+
+@Composable
+private fun ZoomablePhoto(uri: String, content: @Composable () -> Unit) {
+    var zoom by remember(uri) { mutableStateOf(1f) }
+    var shift by remember(uri) { mutableStateOf(Offset.Zero) }
+    Box(Modifier.fillMaxSize().clipToBounds().pointerInput(uri) {
+        detectTransformGestures { center, pan, factor, _ ->
+            val next = (zoom * factor).coerceIn(1f, 6f)
+            val ratio = next / zoom
+            val anchor = center - Offset(size.width / 2f, size.height / 2f)
+            val moved = shift * ratio + anchor * (1f - ratio) + pan
+            val maxX = size.width * (next - 1f) / 2f
+            val maxY = size.height * (next - 1f) / 2f
+            shift = Offset(moved.x.coerceIn(-maxX, maxX), moved.y.coerceIn(-maxY, maxY))
+            zoom = next
+        }
+    }) {
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            scaleX = zoom
+            scaleY = zoom
+            translationX = shift.x
+            translationY = shift.y
+        }) { content() }
     }
 }
 

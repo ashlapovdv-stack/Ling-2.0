@@ -5,6 +5,7 @@
 #include <chrono>
 #include <functional>
 #include <mutex>
+#include <list>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -44,7 +45,26 @@ std::string from_jstring(JNIEnv * env, jstring value) {
     return result;
 }
 
+// Protected by g_mutex. Only an identical token prefix may survive between
+// requests. Cached complete outputs belong to the currently loaded model.
+llama_context * g_photo_ctx = nullptr;
+std::vector<llama_token> g_photo_prompt;
+struct CachedPhotoLine {
+    std::string prompt;
+    int budget;
+    std::string output;
+};
+std::list<CachedPhotoLine> g_photo_lines;
+
+void release_photo_context() {
+    if (g_photo_ctx != nullptr) llama_free(g_photo_ctx);
+    g_photo_ctx = nullptr;
+    g_photo_prompt.clear();
+}
+
 void free_model_locked() {
+    release_photo_context();
+    g_photo_lines.clear();
     if (g_model != nullptr) {
         llama_model_free(g_model);
         g_model = nullptr;
@@ -129,6 +149,15 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens,
     if (raw_prompt.empty()) throw std::runtime_error("Пустой запрос");
 
     max_tokens = std::clamp(max_tokens, 16, MAX_GENERATION_TOKENS);
+    if (photo) {
+        for (auto it = g_photo_lines.begin(); it != g_photo_lines.end(); ++it) {
+            if (it->budget == max_tokens && it->prompt == raw_prompt) {
+                g_photo_lines.splice(g_photo_lines.begin(), g_photo_lines, it);
+                return g_photo_lines.front().output;
+            }
+        }
+    }
+
     const std::string prompt = apply_chat_template(raw_prompt);
     std::vector<llama_token> prompt_tokens = tokenize(prompt);
 
@@ -146,7 +175,14 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens,
     ctx_params.n_threads_batch = static_cast<int32_t>(threads);
     ctx_params.no_perf = true;
 
-    llama_context * ctx = llama_init_from_model(g_model, ctx_params);
+    if (!photo || (g_photo_ctx && llama_n_ctx(g_photo_ctx) < ctx_params.n_ctx)) {
+        release_photo_context();
+    }
+    llama_context * ctx = g_photo_ctx;
+    if (ctx == nullptr) {
+        ctx = llama_init_from_model(g_model, ctx_params);
+        if (photo) g_photo_ctx = ctx;
+    }
     if (ctx == nullptr) throw std::runtime_error("Не удалось создать контекст llama.cpp");
 
     llama_sampler * sampler = nullptr;
@@ -161,6 +197,16 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens,
         llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
 
         size_t offset = 0;
+        if (photo && !g_photo_prompt.empty()) {
+            auto mem = llama_get_memory(ctx);
+            while (offset + 1 < prompt_tokens.size() && offset < g_photo_prompt.size()
+                   && prompt_tokens[offset] == g_photo_prompt[offset]) ++offset;
+            if (llama_memory_seq_pos_min(mem, 0) != 0 ||
+                !llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(offset), -1)) {
+                llama_memory_clear(mem, true);
+                offset = 0;
+            }
+        }
         while (offset < prompt_tokens.size()) {
             check_stop();
             const size_t count = std::min<size_t>(BATCH_SIZE, prompt_tokens.size() - offset);
@@ -191,12 +237,18 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens,
             }
         }
 
+        if (photo) {
+            g_photo_prompt = std::move(prompt_tokens);
+            g_photo_lines.push_front({raw_prompt, max_tokens, output});
+            if (g_photo_lines.size() > 256) g_photo_lines.pop_back();
+        } else {
+            llama_free(ctx);
+        }
         llama_sampler_free(sampler);
-        llama_free(ctx);
         return output;
     } catch (...) {
         if (sampler != nullptr) llama_sampler_free(sampler);
-        llama_free(ctx);
+        if (photo) release_photo_context(); else llama_free(ctx);
         throw;
     }
 }
@@ -241,6 +293,12 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_ling20_translator_LlamaNative_nativeUnloadModel(JNIEnv *, jobject) {
     std::lock_guard<std::timed_mutex> lock(g_mutex);
     free_model_locked();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ling20_translator_LlamaNative_releasePhotoContext(JNIEnv *, jobject) {
+    std::unique_lock<std::timed_mutex> lock(g_mutex, std::try_to_lock);
+    if (lock.owns_lock()) release_photo_context();
 }
 
 extern "C" JNIEXPORT jstring JNICALL

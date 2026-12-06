@@ -44,7 +44,7 @@ jobs:
         run: base64 --decode .github/ling-debug-keystore.b64 > app/ling-debug.keystore
 
       - name: Assemble debug APK
-        run: gradle :app:assembleDebug --stacktrace
+        run: gradle :app:assembleDebug :app:assembleDebugAndroidTest --stacktrace
 
       - name: Upload APK
         if: success()
@@ -52,5 +52,13 @@ jobs:
         with:
           name: ling-2-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload Android tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: ling-android-tests
+          path: app/build/outputs/apk/androidTest/debug/*-androidTest.apk
           if-no-files-found: error
           retention-days: 1
