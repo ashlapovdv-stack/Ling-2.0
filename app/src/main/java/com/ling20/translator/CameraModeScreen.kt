@@ -120,6 +120,7 @@ internal fun CameraModeScreen(
     }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var ocrResult by remember { mutableStateOf<CameraOcrResult?>(null) }
+    var layer by rememberSaveable(selectedImageUri) { mutableStateOf("Перевод") }
     var ocrRunning by remember { mutableStateOf(false) }
     var ocrError by rememberSaveable { mutableStateOf<String?>(null) }
     var translatedBlocks by remember { mutableStateOf<List<CameraTranslatedBlock>>(emptyList()) }
@@ -167,7 +168,7 @@ internal fun CameraModeScreen(
                 )
             }.onSuccess { result ->
                 ocrResult = result
-                if (result.lines.isEmpty() && result.words.isEmpty()) {
+                if (result.regions.isEmpty()) {
                     ocrError = "Строки и слова не найдены. Попробуйте приблизить текст или улучшить освещение."
                 }
             }.onFailure { error ->
@@ -182,7 +183,7 @@ internal fun CameraModeScreen(
         translatedBlocks = emptyList()
         translationError = null
 
-        if (result == null || (result.blocks.isEmpty() && result.lines.isEmpty())) {
+        if (result == null || result.lines.isEmpty()) {
             translationRunning = false
             return@LaunchedEffect
         }
@@ -217,14 +218,15 @@ internal fun CameraModeScreen(
             selectedImageUri != null -> {
                 SelectedCameraImage(selectedImageUri!!)
                 ocrResult?.let { result ->
-                    if (translatedBlocks.isNotEmpty()) {
+                    if (layer == "Перевод" && translatedBlocks.isNotEmpty()) {
                         CameraTranslationOverlay(
                             result = result,
                             translations = translatedBlocks,
                             modifier = Modifier.fillMaxSize(),
                         )
-                    } else {
-                        CameraOcrOverlay(
+                    } else if (layer == "Рамки") {
+                        PhotoInspector(
+                            uri = selectedImageUri!!,
                             result = result,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -325,7 +327,7 @@ internal fun CameraModeScreen(
             )
         }
 
-        if (selectedImageUri != null && (translationRunning || translationError != null)) {
+        if (selectedImageUri != null && layer == "Перевод" && (translationRunning || translationError != null)) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -364,6 +366,14 @@ internal fun CameraModeScreen(
                     ),
                 ),
         )
+
+        if (selectedImageUri != null && ocrResult != null) {
+            Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 106.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (name in listOf("Фото", "Рамки", "Перевод")) {
+                    androidx.compose.material3.FilterChip(selected = name == layer, onClick = { layer = name }, label = { Text(name) })
+                }
+            }
+        }
 
         CameraControls(
             hasCameraPermission = hasCameraPermission,
@@ -416,7 +426,7 @@ private fun CameraOcrStatus(
     val message = when {
         running -> "Распознаю текст…"
         error != null -> error
-        result != null -> "OCR: ${result.lines.size} строк • ${result.words.size} слов"
+        result != null -> "OCR: ${result.lines.size} строк · ${result.elapsedMs} мс"
         else -> return
     }
     Surface(

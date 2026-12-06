@@ -53,44 +53,11 @@ internal suspend fun translateCameraOcrBlocks(
 ): List<CameraTranslatedBlock> = withContext(Dispatchers.Default) {
     check(engine.isReady) { "Локальная модель не загружена" }
 
-    val rawCandidates = if (result.lines.isNotEmpty()) {
-        result.lines.mapIndexed { index, line ->
-            index to CameraOcrBlock(line.text, Rect(line.rect), line.confidence)
-        }
-    } else {
-        result.blocks.mapIndexed { index, block -> index to block }
-    }
-
-    val candidates = rawCandidates.mapNotNull { (index, block) ->
-        val clean = block.text
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        if (clean.count(Char::isLetter) < 2) return@mapNotNull null
-        if (block.confidence < MIN_CAMERA_TRANSLATION_CONFIDENCE && clean.count(Char::isLetter) < 4) {
-            return@mapNotNull null
-        }
-
-        val profile = cameraScriptProfile(clean)
-        val source = if (explicitSource != null) {
-            // Explicit source selection should not turn unrelated OCR fragments
-            // (numbers, Latin barcode text, etc.) into Chinese/Russian input.
-            if (!sourceScriptLikelyPresent(profile, explicitSource)) return@mapNotNull null
-            explicitSource
-        } else {
-            if (alreadyLooksLikeTargetLanguage(profile, target)) return@mapNotNull null
-            detectCameraBlockLanguage(profile) ?: return@mapNotNull null
-        }
-
-        if (source == target) return@mapNotNull null
-        if (explicitSource == null && looksLikeAutoBrand(clean, source)) return@mapNotNull null
-        if (explicitSource == null && looksLikeAutoOcrNoise(clean, source)) return@mapNotNull null
-
-        CameraTranslationCandidate(
-            order = index,
-            rect = Rect(block.rect),
-            text = clean,
-            source = source,
-        )
+    val candidates = result.lines.mapIndexedNotNull { index, line ->
+        val clean = line.best.text.trim()
+        val source = explicitSource ?: detectCameraBlockLanguage(cameraScriptProfile(clean))
+        if (source == null || source == target || clean.none(Char::isLetter)) return@mapIndexedNotNull null
+        CameraTranslationCandidate(index, line.rect, clean, source)
     }
 
     val translatedByOrder = mutableMapOf<Int, CameraTranslatedBlock>()
@@ -98,7 +65,7 @@ internal suspend fun translateCameraOcrBlocks(
     var attempted = 0
 
     candidates.groupBy { it.source }.forEach { (source, sourceCandidates) ->
-        val groups = buildCameraTranslationGroups(sourceCandidates, source)
+        val groups = buildCameraTranslationGroups(sourceCandidates)
         if (groups.isEmpty()) return@forEach
 
         attempted += sourceCandidates.size
@@ -173,11 +140,7 @@ internal suspend fun translateCameraOcrBlocks(
         .values
         .toList()
 
-    if (translated.isEmpty()) {
-        listOf(CameraTranslatedBlock(Rect(), "", ""))
-    } else {
-        translated
-    }
+    translated
 }
 
 private fun addTranslatedChunk(
@@ -197,35 +160,25 @@ private fun addTranslatedChunk(
 
 private fun buildCameraTranslationGroups(
     candidates: List<CameraTranslationCandidate>,
-    source: Language,
 ): List<List<CameraTranslationCandidate>> {
     val sorted = candidates.sortedWith(
         compareBy<CameraTranslationCandidate> { it.rect.top }.thenBy { it.rect.left },
     )
     if (sorted.isEmpty()) return emptyList()
 
-    if (looksLikeShortDisplayStack(sorted, source)) {
-        return listOf(sorted)
+    val groups = mutableListOf<MutableList<CameraTranslationCandidate>>()
+    for (line in sorted) {
+        val group = groups.lastOrNull()
+        val previous = group?.lastOrNull()?.rect
+        val gap = previous?.let { line.rect.top - it.bottom }
+        if (group != null && previous != null && gap != null &&
+            gap in 0..min(previous.height(), line.rect.height()) &&
+            kotlin.math.abs(line.rect.left - previous.left) < min(previous.height(), line.rect.height()) &&
+            group.size < 4) {
+            group.add(line)
+        } else groups.add(mutableListOf(line))
     }
-
-    val linesPerGroup = when {
-        source == Language.CHINESE -> CHINESE_LINES_PER_OVERLAY_GROUP
-        sorted.size >= DENSE_TEXT_LINE_THRESHOLD -> DENSE_LINES_PER_OVERLAY_GROUP
-        else -> 1
-    }
-    return sorted.chunked(linesPerGroup)
-}
-
-private fun looksLikeShortDisplayStack(
-    candidates: List<CameraTranslationCandidate>,
-    source: Language,
-): Boolean {
-    if (source != Language.ENGLISH || candidates.size !in 2..4) return false
-    return candidates.all { candidate ->
-        val letters = candidate.text.count(Char::isLetter)
-        val words = candidate.text.split(Regex("\\s+")).count { it.any(Char::isLetter) }
-        letters in 3..14 && words <= 2
-    }
+    return groups
 }
 
 private fun unionCameraRects(rects: List<Rect>): Rect {
@@ -249,27 +202,6 @@ private fun cameraScriptProfile(text: String): CameraScriptProfile {
     return CameraScriptProfile(cyrillic = cyrillic, latin = latin, han = han)
 }
 
-private fun sourceScriptLikelyPresent(
-    profile: CameraScriptProfile,
-    source: Language,
-): Boolean = when (source) {
-    Language.RUSSIAN -> profile.cyrillic >= 2
-    Language.ENGLISH -> profile.latin >= 2 && profile.han == 0
-    Language.CHINESE -> profile.han >= 1
-}
-
-private fun alreadyLooksLikeTargetLanguage(
-    profile: CameraScriptProfile,
-    target: Language,
-): Boolean = when (target) {
-    Language.RUSSIAN ->
-        profile.cyrillic >= 2 && profile.cyrillic * 2 >= profile.latin && profile.han == 0
-    Language.ENGLISH ->
-        profile.latin >= 3 && profile.cyrillic == 0 && profile.han == 0
-    Language.CHINESE ->
-        profile.han >= 1 && profile.han >= profile.cyrillic + profile.latin / 2
-}
-
 private fun detectCameraBlockLanguage(profile: CameraScriptProfile): Language? {
     if (profile.letters == 0) return null
 
@@ -277,43 +209,15 @@ private fun detectCameraBlockLanguage(profile: CameraScriptProfile): Language? {
         return Language.CHINESE
     }
 
-    if (profile.cyrillic >= 2 && profile.cyrillic * 2 >= profile.latin) {
+    if (profile.cyrillic >= 1 && profile.cyrillic * 2 >= profile.latin) {
         return Language.RUSSIAN
     }
 
-    if (profile.latin >= 2 && profile.cyrillic == 0 && profile.han == 0) {
+    if (profile.latin >= 1 && profile.cyrillic == 0 && profile.han == 0) {
         return Language.ENGLISH
     }
 
     return null
-}
-
-private fun looksLikeAutoBrand(text: String, source: Language): Boolean {
-    if (source != Language.ENGLISH) return false
-
-    val words = text
-        .split(Regex("\\s+"))
-        .filter { it.any(Char::isLetter) }
-    val letters = text.filter(Char::isLetter)
-    if (words.size != 1 || letters.length !in 4..20) return false
-
-    return letters.firstOrNull()?.isUpperCase() == true &&
-        letters.drop(1).any(Char::isLowerCase) &&
-        letters.drop(1).count(Char::isUpperCase) <= 1
-}
-
-private fun looksLikeAutoOcrNoise(text: String, source: Language): Boolean {
-    if (source != Language.ENGLISH) return false
-
-    val letters = text.filter(Char::isLetter)
-    if (letters.isEmpty()) return true
-
-    val longAllCapsToken =
-        !text.any(Char::isWhitespace) && letters.length > 5 && letters.all(Char::isUpperCase)
-    val alphaNumericFragment =
-        text.any(Char::isDigit) && letters.length <= 8 && !text.any(Char::isWhitespace)
-
-    return longAllCapsToken || alphaNumericFragment
 }
 
 private fun isUsableCameraTranslation(
@@ -461,10 +365,6 @@ private fun estimateOverlayFontSp(
     return size.coerceIn(MIN_FONT_SP, MAX_FONT_SP)
 }
 
-private const val MIN_CAMERA_TRANSLATION_CONFIDENCE = 8f
-private const val CHINESE_LINES_PER_OVERLAY_GROUP = 4
-private const val DENSE_TEXT_LINE_THRESHOLD = 7
-private const val DENSE_LINES_PER_OVERLAY_GROUP = 3
 private const val CARD_WIDTH_EXPANSION = 1.10f
 private const val CARD_MAX_IMAGE_WIDTH_FRACTION = 0.72f
 private const val CARD_MAX_HEIGHT_FACTOR = 1.25f

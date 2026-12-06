@@ -29,8 +29,8 @@ android {
         applicationId = "com.ling20.translator"
         minSdk = 28
         targetSdk = 36
-        versionCode = 34
-        versionName = "0.1.16.7"
+        versionCode = 35
+        versionName = "0.2.0-test1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -74,6 +74,7 @@ android {
     }
 
     packaging {
+        jniLibs.pickFirsts += "**/libc++_shared.so"
         resources {
             excludes += "DebugProbesKt.bin"
         }
@@ -130,9 +131,8 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraX")
     implementation("androidx.camera:camera-view:$cameraX")
 
-    implementation("com.github.adaptech-cz.Tesseract4Android:tesseract4android:4.9.0")
-    implementation("com.google.mlkit:text-recognition:16.0.1")
-    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.21.1")
+    implementation("org.opencv:opencv:4.12.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

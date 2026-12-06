@@ -56,9 +56,7 @@ Implemented and CI-build verified:
 - no server/API translation fallback
 - no Android `INTERNET` permission
 - Camera stage 1: full-screen CameraX preview, runtime camera permission, photo capture, gallery image selection, rear-camera torch control and language flags
-- Camera OCR stage B1: hybrid fully offline OCR — Tesseract `tessdata_best` for Russian/mixed Cyrillic text plus bundled ML Kit Latin/Chinese recognition, automatic OCR after capture/gallery selection, colour/grayscale/binary/inverted passes, text-line plus word-level recognition, multilingual precision passes, deduplication, barcode/noise filtering, overlap cleanup and paragraph-aware grouping into overlay-ready blocks
-
-Image translation overlays and Dialog mode are the next implementation phases.
+- Camera and gallery photo OCR with bundled PP-OCRv5 mobile models (ONNX Runtime). Detection runs at two scales. The inspection layer shows regions, rectified crops, recognition candidates and their disposition. Translation uses the installed offline text model.
 
 ## Local model
 
@@ -93,11 +91,11 @@ GGUF model in app-private storage
 
 Camera image
   ↓
-Tesseract + bundled ML Kit OCR (offline)
+PP-OCRv5 mobile (offline)
   ↓
 recognized text lines + grouped bounding rectangles
   ↓
-future translated overlay
+translated overlay
 
 Settings
   ├─ Translation defaults
@@ -126,8 +124,9 @@ git submodule update --init --recursive
 
 ## Build
 
-The project builds for `arm64-v8a` using Java 17, stable Android API 36, Android NDK and CMake. GitHub Actions runs a debug APK build on pushes to `main`, checks out the llama.cpp submodule recursively, and bundles pinned `tessdata_best` language files plus bundled ML Kit OCR models for fully offline camera recognition.
+The project builds for `arm64-v8a` using Java 17, stable Android API 36, Android NDK and CMake. GitHub Actions runs a debug APK build on pushes to `main`, checks out the llama.cpp submodule recursively, and bundles checksum-verified PP-OCRv5 mobile models for fully offline camera recognition.
 
 ## Privacy / offline principle
 
 The Android manifest does not request Internet access. Translation, model loading, history, speech input/TTS and OCR are designed to work locally on the device.
+For local builds run `python3 tools/prepare_ocr.py` before assembling. This downloads approximately 29 MB of ONNX weights at build time. Upstream Android geometry and preprocessing are attributed in `third_party/paddle-ocr/NOTICE`.
