@@ -1,33 +1,16 @@
-diff --git a/ruy/cpuinfo.cc b/ruy/cpuinfo.cc
-index a3e75d7..6a54f47 100644
---- a/ruy/cpuinfo.cc
-+++ b/ruy/cpuinfo.cc
-@@ -1,5 +1,13 @@
- #include "ruy/cpuinfo.h"
-
-+// Android may mask chipset properties or present partial CPU topology to apps.
-+// Use Ruy's portable cache defaults and the ABI's runtime capability mask.
-+#if defined(__ANDROID__) && defined(__aarch64__)
-+#include <asm/hwcap.h>
-+#include <sys/auxv.h>
-+#undef RUY_HAVE_CPUINFO
+diff --git a/ruy/denormal.cc b/ruy/denormal.cc
+index 35bb739..c76c55b 100644
+--- a/ruy/denormal.cc
++++ b/ruy/denormal.cc
+@@ -105,7 +105,11 @@ inline void disable_fpu_denormals() {
+   __asm__ __volatile__(
+       "MRS %[fpcr], fpcr\n"
+       "ORR %w[fpcr], %w[fpcr], 0x1000000\n"
++      // FZ16 is optional on ARMv8. Android's native bridge aborts on this
++      // FPCR bit. Preserve the caller's FP16 mode and only set the FP32 flag.
++#if !defined(__ANDROID__)
+       "ORR %w[fpcr], %w[fpcr], 0x80000\n"
 +#endif
-+
- #include <algorithm>
- #include <cstdint>
- #include <limits>
-@@ -155,7 +163,13 @@ bool CpuInfo::EnsureInitialized() {
-   RUY_DCHECK_EQ(init_status_, InitStatus::kInitialized);
-   return true;
- }
--bool CpuInfo::NeonDotprod() { return false; }
-+bool CpuInfo::NeonDotprod() {
-+#if defined(__ANDROID__) && defined(__aarch64__)
-+  return (getauxval(AT_HWCAP) & HWCAP_ASIMDDP) != 0;
-+#else
-+  return false;
-+#endif
-+}
- bool CpuInfo::Sse42() { return false; }
- bool CpuInfo::Avx() { return false; }
- bool CpuInfo::Avx2Fma() { return false; }
+       "MSR fpcr, %[fpcr]\n"
+       : [fpcr] "=r"(fpcr));
+ #endif

@@ -20,7 +20,7 @@ class DialogDeviceTest {
     private val context = inst.targetContext
     private fun fixture(name: String) = File(context.filesDir, "device-tests/$name")
 
-    @Test fun realOfflineVoiceAndLanguagePacks() = runBlocking {
+    @Test fun realOfflineVoiceAndLanguagePacks() = runBlocking<Unit> {
         val packs = CameraPacks(context)
         packs.install(Uri.fromFile(fixture("Ling-dialog.zip")))
         val bytes = ByteBuffer.wrap(fixture("dialog.pcm").readBytes()).order(ByteOrder.LITTLE_ENDIAN)
