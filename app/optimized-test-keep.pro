@@ -4,6 +4,9 @@
 -keep,allowoptimization class androidx.concurrent.futures.** { *; }
 -keep,allowoptimization class kotlin.Lazy** { *; }
 -keep,allowoptimization class kotlin.Result** { *; }
+-keep,allowoptimization class kotlin.Pair { *; }
+-keep,allowoptimization class kotlin.text.StringsKt** { public static boolean contains(java.lang.CharSequence,java.lang.CharSequence,boolean); }
+-keep,allowoptimization class kotlin.io.FilesKt** { public static byte[] readBytes(java.io.File); }
 -keep,allowoptimization class kotlin.TuplesKt** { *; }
 -keep,allowoptimization class kotlin.collections.** { public protected *; }
 -keep,allowoptimization class kotlin.ranges.** { public protected *; }

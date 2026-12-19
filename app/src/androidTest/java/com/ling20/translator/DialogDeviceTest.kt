@@ -48,6 +48,7 @@ class DialogDeviceTest {
             find(label)?.let { return it }
             SystemClock.sleep(150)
         }
+        capture("dialog-timeout.png")
         error("Missing dialog control $label")
     }
 

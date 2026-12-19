@@ -51,7 +51,7 @@ adb shell "chown -R \$(stat -c %u:%g '$data') '$data/files' && restorecon -R '$d
 adb logcat -c
 adb shell am instrument --abi arm64-v8a -w -e package "$pkg" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$RUNNER_TEMP/test.log"
 mkdir -p "$RUNNER_TEMP/dialog-screens"
-for screen in dialog-start.png dialog-translation.png; do
+for screen in dialog-start.png dialog-translation.png dialog-timeout.png; do
     if adb shell test -f "$fixtures/$screen"; then
         adb pull "$fixtures/$screen" "$RUNNER_TEMP/dialog-screens/"
     fi
