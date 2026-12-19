@@ -16,6 +16,18 @@ git -C third_party/translations submodule update --init --recursive --depth 1 \
     inference/marian-fork/src/3rd_party/ruy \
     inference/marian-fork/src/3rd_party/simd_utils
 bash scripts/apply-engine-patches.sh
+
+# The pinned engine contains nested git submodules. Apply each change in its
+# owning repository and verify already-patched checkouts on subsequent builds.
+patch_dir="$PWD/../../tools"
+apply_android_patch() {
+    if ! git -C "$1" apply --reverse --check "$patch_dir/$2.patch" 2>/dev/null; then
+        git -C "$1" apply "$patch_dir/$2.patch"
+    fi
+}
+apply_android_patch . android-bergamot
+apply_android_patch third_party/translations/inference/marian-fork/src/3rd_party/ruy android-ruy
+
 # Stage the pinned JNI bindings in the library's standard Kotlin source set.
 bindings=../../bergamot/src/main/kotlin
 mkdir -p "$bindings"

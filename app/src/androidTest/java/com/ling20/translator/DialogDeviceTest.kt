@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.SystemClock
+import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -29,11 +30,13 @@ class DialogDeviceTest {
             assertEquals(Language.ENGLISH, result.language)
             assertTrue(result.text, result.text.contains("country", ignoreCase = true))
         }
+        Log.i("LingDialogTest", "Offline voice recognized and language confirmed")
         FastCameraTranslation(packs).use { engine ->
             val ru = engine.translate("Where is the station?", Language.ENGLISH, Language.RUSSIAN)
             val en = engine.translate("Сколько стоит билет?", Language.RUSSIAN, Language.ENGLISH)
             assertTrue(ru, ru.any { it in 'А'..'я' })
             assertTrue(en, en.any { it in 'a'..'z' })
+            Log.i("LingDialogTest", "Both translation directions completed")
         }
     }
 

@@ -677,6 +677,7 @@ internal fun LanguagePicker(
     enabled: Boolean,
     onSelected: (Language) -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     var expanded by remember { mutableStateOf(false) }
 
@@ -691,13 +692,13 @@ internal fun LanguagePicker(
             border = BorderStroke(1.dp, CardBorder),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 13.dp),
+                modifier = Modifier.padding(horizontal = if (compact) 8.dp else 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(language.flag(), style = MaterialTheme.typography.titleMedium)
+                if (!compact) Text(language.flag(), style = MaterialTheme.typography.titleMedium)
                 Text(
                     language.displayName,
-                    modifier = Modifier.padding(start = 7.dp).weight(1f),
+                    modifier = Modifier.padding(start = if (compact) 0.dp else 7.dp).weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium,

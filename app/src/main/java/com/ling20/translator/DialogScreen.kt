@@ -92,6 +92,7 @@ internal fun DialogScreen(book: DialogBook, engine: TranslationEngine, modelRead
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxHeight < 420.dp
+        val compactLanguages = maxWidth < 368.dp
         Column(
             Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = if (compact) 2.dp else 8.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 10.dp),
@@ -116,11 +117,11 @@ internal fun DialogScreen(book: DialogBook, engine: TranslationEngine, modelRead
                 }
             }
             if (!compact || !busy) Row(verticalAlignment = Alignment.CenterVertically) {
-                LanguagePicker(languages.first, !busy, { book.languages = languages.choose(true, it) }, Modifier.weight(1f))
+                LanguagePicker(languages.first, !busy, { book.languages = languages.choose(true, it) }, Modifier.weight(1f), compact = compactLanguages)
                 IconButton(enabled = !busy, onClick = { book.languages = languages.swap() }) {
                     Icon(Icons.Default.SwapHoriz, "Поменять языки местами")
                 }
-                LanguagePicker(languages.second, !busy, { book.languages = languages.choose(false, it) }, Modifier.weight(1f))
+                LanguagePicker(languages.second, !busy, { book.languages = languages.choose(false, it) }, Modifier.weight(1f), compact = compactLanguages)
             }
 
             val listState = rememberLazyListState()

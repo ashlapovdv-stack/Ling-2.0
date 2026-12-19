@@ -1,0 +1,26 @@
+diff --git a/core/src/translator.cpp b/core/src/translator.cpp
+index 7e1286e..b8d2fa7 100644
+--- a/core/src/translator.cpp
++++ b/core/src/translator.cpp
+@@ -28,6 +28,7 @@
+ #include <stdexcept>
+
+ #include "common/options.h"
++#include "common/logging.h"
+ #include "translator/parser.h"
+ #include "translator/response.h"
+ #include "translator/response_options.h"
+@@ -101,6 +102,13 @@ std::shared_ptr<marian::Options> BuildOptions(const ModelSpec& spec) {
+ }
+
+ mb::BlockingService::Config ServiceConfig() {
++    // Let the C API report model errors instead of aborting the Android process.
++    // BlockingService executes synchronously on the calling thread.
++    static const bool configured = [] {
++        marian::setThrowExceptionOnAbort(true);
++        return true;
++    }();
++    (void)configured;
+     mb::BlockingService::Config config;
+     config.cacheSize = 0;  // no cross-request cache; the caller owns lifecycle
+     return config;
