@@ -22,18 +22,48 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Check for unchanged binaries when revising the device test script
+        id: retest
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REV: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags --depth=2 origin "$REV"
+          parent=$(git rev-parse "$REV^")
+          git diff --quiet "$parent" HEAD -- . ':!.github/workflows/android-build.yml' ':!tools/test_optimized.sh' || exit 0
+          files=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100")
+          find_artifact() {
+            jq -r --arg sha "$parent" --arg name "$1" '[.artifacts[] | select(.expired == false and .name == $name and .workflow_run.head_sha == $sha)] | first | .id // empty' <<< "$files"
+          }
+          app=$(find_artifact ling-2-optimized)
+          tests=$(find_artifact ling-android-tests)
+          if [ -n "$app" ] && [ -n "$tests" ]; then
+            for id in "$app" "$tests"; do
+              gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/$id.zip"
+            done
+            dest=app/build/outputs/apk
+            mkdir -p "$dest/optimized" "$dest/androidTest/optimized"
+            unzip -p "$RUNNER_TEMP/$app.zip" '*.apk' > "$dest/optimized/app-optimized.apk"
+            unzip -p "$RUNNER_TEMP/$tests.zip" '*.apk' > "$dest/androidTest/optimized/app-optimized-androidTest.apk"
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Java 17
+        if: steps.retest.outputs.reused != 'true'
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Gradle 9.6
+        if: steps.retest.outputs.reused != 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.6.0'
 
       - name: Install Android native toolchain
+        if: steps.retest.outputs.reused != 'true'
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
@@ -42,18 +72,21 @@ jobs:
             "cmake;3.31.6"
 
       - name: Prepare pinned Bergamot engine
+        if: steps.retest.outputs.reused != 'true'
         run: bash tools/prepare_bergamot.sh
 
       - name: Prepare stable debug signing
+        if: steps.retest.outputs.reused != 'true'
         run: base64 --decode .github/ling-debug-keystore.b64 > app/ling-debug.keystore
 
       - name: Assemble R8-optimized APK and device tests
+        if: steps.retest.outputs.reused != 'true'
         run: |
           gradle :app:testOptimizedUnitTest :app:assembleOptimized :app:assembleOptimizedAndroidTest --stacktrace
           test -s app/build/outputs/mapping/optimized/mapping.txt
 
       - name: Upload APK
-        if: success()
+        if: steps.retest.outputs.reused != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ling-2-optimized
@@ -62,6 +95,7 @@ jobs:
           retention-days: 1
 
       - name: Upload Android tests
+        if: steps.retest.outputs.reused != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ling-android-tests
@@ -70,6 +104,7 @@ jobs:
           retention-days: 1
 
       - name: Keep R8 mapping for crash reports
+        if: steps.retest.outputs.reused != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ling-r8-mapping

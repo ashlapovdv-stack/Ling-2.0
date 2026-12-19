@@ -48,14 +48,32 @@ with zipfile.ZipFile(root / 'Ling-dialog.zip', 'w', compression=zipfile.ZIP_DEFL
 PYTHON
 adb push "$RUNNER_TEMP/dialog.pcm" "$RUNNER_TEMP/Ling-dialog.zip" "$RUNNER_TEMP/Ling-camera-to-RU.zip" "$fixtures/"
 adb shell "chown -R \$(stat -c %u:%g '$data') '$data/files' && restorecon -R '$data/files'"
-adb logcat -c
-adb shell am instrument --abi arm64-v8a -w -e package "$pkg" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$RUNNER_TEMP/test.log"
+# Isolate camera, UI and speech runs. Capture each outcome even when a native
+# failure terminates a test process, and propagate every failure to the job.
+failed=0
+run_suite() {
+    local group=$1
+    shift
+    local output="$RUNNER_TEMP/test-$group.log"
+    echo "Running $group"
+    adb logcat -c
+    if ! adb shell am instrument --abi arm64-v8a -w "$@" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$output"; then
+        failed=1
+    fi
+    if ! grep -Eq '^OK \([1-9][0-9]* tests?\)' "$output"; then
+        failed=1
+        adb logcat -d -b crash
+        adb logcat -d --pid="$(adb logcat -d -s TestRunner:I | awk '/TestRunner: started:/ {print $3; exit}')" 2>/dev/null | tail -100 || true
+    fi
+    adb logcat -d -s LingCameraTest:I LingDialogTest:I AndroidRuntime:E TestRunner:E | tail -60
+}
+run_suite conversation -e class "$pkg.DialogDeviceTest#openStopAndLeaveTheConversation"
 mkdir -p "$RUNNER_TEMP/dialog-screens"
 for screen in dialog-start.png dialog-translation.png dialog-timeout.png; do
     if adb shell test -f "$fixtures/$screen"; then
         adb pull "$fixtures/$screen" "$RUNNER_TEMP/dialog-screens/"
     fi
 done
-adb logcat -d -b crash
-adb logcat -d -s LingCameraTest:I AndroidRuntime:E TestRunner:E DEBUG:F | tail -140
-grep -Eq '^OK \([1-9][0-9]* tests?\)' "$RUNNER_TEMP/test.log"
+run_suite camera -e package "$pkg" -e notClass "$pkg.DialogDeviceTest"
+run_suite speech -e class "$pkg.DialogDeviceTest#realOfflineVoiceAndLanguagePacks"
+exit "$failed"
