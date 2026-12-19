@@ -30,8 +30,8 @@ android {
         minSdk = 28
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 40
-        versionName = "0.2.0-test6"
+        versionCode = 41
+        versionName = "0.2.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -75,6 +75,8 @@ android {
     }
 
     packaging {
+        // Compress native libraries for direct APK delivery with the speech model.
+        jniLibs.useLegacyPackaging = true
         jniLibs.pickFirsts += "**/libc++_shared.so"
         resources {
             excludes += "DebugProbesKt.bin"
@@ -116,6 +118,15 @@ android {
     }
 }
 
+val prepareSpeechModels = tasks.register<Exec>("prepareSpeechModels") {
+    val script = rootProject.file("tools/prepare_speech.py")
+    inputs.file(script)
+    outputs.files(listOf("ggml-tiny-q5_1.bin", "ggml-silero-v6.2.0.bin")
+        .map { file("src/main/assets/models/$it") })
+    val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    commandLine(python, script.absolutePath)
+}
+
 val preparePhotoModels = tasks.register<Exec>("preparePhotoModels") {
     val script = rootProject.file("tools/prepare_ocr.py")
     inputs.file(script)
@@ -126,11 +137,11 @@ val preparePhotoModels = tasks.register<Exec>("preparePhotoModels") {
 }
 
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
-    dependsOn(preparePhotoModels)
+    dependsOn(preparePhotoModels, prepareSpeechModels)
 }
 
 tasks.named("preBuild").configure {
-    dependsOn(preparePhotoModels)
+    dependsOn(preparePhotoModels, prepareSpeechModels)
     dependsOn(prepareLauncherIcon)
 }
 
@@ -159,6 +170,7 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.21.1")
     implementation("org.opencv:opencv:4.12.0")
 
+    testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
 

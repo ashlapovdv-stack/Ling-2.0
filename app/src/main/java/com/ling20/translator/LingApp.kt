@@ -113,7 +113,8 @@ private const val PREF_CAMERA_DEFAULT_SOURCE = "camera_default_source_language"
 private const val PREF_CAMERA_DEFAULT_TARGET = "camera_default_target_language"
 
 @Composable
-fun LingApp(
+internal fun LingApp(
+    dialogBook: DialogBook,
     historyRepository: TranslationHistoryRepository,
     modelRepository: ModelRepository,
     engine: LlamaTranslationEngine,
@@ -325,11 +326,7 @@ fun LingApp(
                     modelReady = engineReady,
                 )
 
-                AppSection.DIALOG -> ComingSoon(
-                    title = "Диалог",
-                    description = "Двусторонний голосовой перевод будет добавлен после базового текстового режима.",
-                    camera = false,
-                )
+                AppSection.DIALOG -> DialogScreen(dialogBook, engine, engineReady, modelLoading)
 
                 AppSection.SETTINGS -> when (settingsPage) {
                     SettingsPage.ROOT -> SettingsRoot(
@@ -675,7 +672,7 @@ private fun SourceLanguagePicker(
 }
 
 @Composable
-private fun LanguagePicker(
+internal fun LanguagePicker(
     language: Language,
     enabled: Boolean,
     onSelected: (Language) -> Unit,
@@ -986,7 +983,7 @@ private fun EmptyResultHint(target: Language) {
     }
 }
 
-private fun Language.flag() = when (this) {
+internal fun Language.flag() = when (this) {
     Language.RUSSIAN -> "🇷🇺"
     Language.ENGLISH -> "🇬🇧"
     Language.CHINESE -> "🇨🇳"
@@ -1014,28 +1011,6 @@ private fun detectSupportedLanguage(text: String): Language {
         cyrillic -> Language.RUSSIAN
         han -> Language.CHINESE
         else -> Language.ENGLISH
-    }
-}
-
-@Composable
-private fun ComingSoon(title: String, description: String, camera: Boolean) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-        ) {
-            Box(Modifier.padding(22.dp)) {
-                Icon(if (camera) Icons.Default.CameraAlt else Icons.Default.Mic, contentDescription = null)
-            }
-        }
-        Spacer(Modifier.height(18.dp))
-        Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
-        Text(description, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -25,7 +25,7 @@ internal class CameraPacks(private val context: Context) {
         return File(root, "$pack/$pair")
     }
 
-    fun install(uri: Uri) {
+    fun install(uri: Uri, checkActive: () -> Unit = {}) {
         val stage = File(root, "import-" + UUID.randomUUID())
         check(stage.mkdirs()) { "Не удалось создать папку для пакета" }
         try {
@@ -36,15 +36,17 @@ internal class CameraPacks(private val context: Context) {
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     val name = entry.name
-                    require(manifest.has(name) && seen.add(name)) { "Выберите ZIP-пакет камеры Ling" }
+                    require(manifest.has(name) && seen.add(name)) { "Выберите ZIP с языковыми пакетами Ling" }
                     val spec = manifest.getJSONObject(name)
                     val size = spec.getLong("size")
                     val digest = MessageDigest.getInstance("SHA-256")
                     var bytes = 0L
-                    val file = File(stage, name)
+                    val pack = packs.entries.first { name.substringBefore('/') in it.value }.key
+                    val file = File(stage, "$pack/$name")
                     file.parentFile!!.mkdirs()
                     file.outputStream().buffered().use { output ->
                         while (true) {
+                            checkActive()
                             val count = zip.read(buffer)
                             if (count < 0) break
                             bytes += count
@@ -57,12 +59,18 @@ internal class CameraPacks(private val context: Context) {
                     require(bytes == size && hash == spec.getString("sha256")) { "Файл модели повреждён" }
                 }
             }
-            val pack = packs.entries.firstOrNull { (_, pairs) ->
-                seen == manifest.keys().asSequence().filter { it.substringBefore('/') in pairs }.toSet()
-            }?.key ?: error("Пакет неполный")
-            val dest = File(root, pack)
+            val names = manifest.keys().asSequence().toSet()
+            val expected = packs.filterKeys { File(stage, it).isDirectory }
+            val directions = expected.values.flatten().toSet()
+            require(expected.isNotEmpty() && seen == names.filter { it.substringBefore('/') in directions }.toSet()) {
+                "Языковой пакет неполный"
+            }
+            checkActive()
             synchronized(CameraPacks::class.java) {
-                check(dest.isDirectory || stage.renameTo(dest)) { "Не удалось установить пакет" }
+                for (pack in expected.keys) {
+                    val dest = File(root, pack)
+                    check(dest.isDirectory || File(stage, pack).renameTo(dest)) { "Не удалось установить пакет" }
+                }
             }
         } finally {
             if (stage.exists()) stage.deleteRecursively()
@@ -90,7 +98,7 @@ internal fun cameraRoute(source: Language, target: Language): List<String> = whe
     else -> listOf("${source.code}-en", "en-${target.code}")
 }
 
-// Each photograph owns its handles. Language pairs are loaded once, on first use.
+// Each photograph or conversation owns its handles. Language pairs are loaded once, on first use.
 internal class FastCameraTranslation(private val packs: CameraPacks) : TranslationEngine, AutoCloseable {
     private val models = mutableMapOf<String, TranslationModel>()
     override val isReady = true

@@ -49,7 +49,7 @@ jobs:
 
       - name: Assemble R8-optimized APK and device tests
         run: |
-          gradle :app:assembleOptimized :app:assembleOptimizedAndroidTest --stacktrace
+          gradle :app:testOptimizedUnitTest :app:assembleOptimized :app:assembleOptimizedAndroidTest --stacktrace
           test -s app/build/outputs/mapping/optimized/mapping.txt
 
       - name: Upload APK
@@ -88,7 +88,9 @@ jobs:
           fi
 
       - name: Fetch pinned language pack for the device test
-        run: python tools/pack_camera_models.py to-RU "$RUNNER_TEMP/Ling-camera-to-RU.zip"
+        run: |
+          python tools/pack_camera_models.py to-RU "$RUNNER_TEMP/Ling-camera-to-RU.zip"
+          python tools/pack_camera_models.py from-RU "$RUNNER_TEMP/Ling-camera-from-RU.zip"
 
       - name: Enable KVM for device checks
         run: sudo chmod 666 /dev/kvm
@@ -101,3 +103,12 @@ jobs:
           target: google_apis
           disable-animations: true
           script: bash tools/test_optimized.sh
+
+      - name: Keep dialog emulator screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ling-dialog-screens
+          path: ${{ runner.temp }}/dialog-screens/*.png
+          retention-days: 2
+          if-no-files-found: ignore

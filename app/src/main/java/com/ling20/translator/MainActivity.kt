@@ -3,6 +3,7 @@ package com.ling20.translator
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
@@ -14,6 +15,7 @@ class MainActivity : ComponentActivity() {
         val historyRepository = TranslationHistoryRepository(applicationContext)
         val modelRepository = ModelRepository(applicationContext)
         val engine = LlamaTranslationEngine()
+        val dialogBook = ViewModelProvider(this)[DialogBook::class.java]
 
         setContent {
             MaterialTheme(
@@ -29,6 +31,7 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 LingApp(
+                    dialogBook = dialogBook,
                     historyRepository = historyRepository,
                     modelRepository = modelRepository,
                     engine = engine,

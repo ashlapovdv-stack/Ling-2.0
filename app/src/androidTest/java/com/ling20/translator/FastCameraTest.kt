@@ -11,7 +11,7 @@ import java.io.File
 class FastCameraTest {
     @Test fun importAndTranslateWithTheOptimizedNativeEngine() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val file = File(context.getExternalFilesDir(null), "Ling-camera-to-RU.zip")
+        val file = File(context.filesDir, "device-tests/Ling-camera-to-RU.zip")
         val packs = CameraPacks(context)
         packs.install(Uri.fromFile(file))
         assertFalse(packs.missing("zh-en"))

@@ -24,7 +24,7 @@ The app has four bottom navigation tiles:
 
 1. **Перевод** — text translation
 2. **Камера** — live camera / gallery capture with offline OCR and staged image translation
-3. **Диалог** — two-way voice conversation translation (later phase)
+3. **Диалог** — two-way offline spoken conversation with automatic language selection
 4. **Настройки** — translation and camera defaults, local model, app information and **Настройки → История**
 
 History is intentionally not a separate bottom navigation item.
@@ -58,9 +58,35 @@ Implemented and CI-build verified:
 - Camera stage 1: full-screen CameraX preview, runtime camera permission, photo capture, gallery image selection, rear-camera torch control and language flags
 - Camera and gallery photo OCR with bundled PP-OCRv5 mobile models (ONNX Runtime). Detection runs at two scales. The inspection layer shows regions, rectified crops, recognition candidates and their disposition. Translation uses the installed offline text model.
 
+## Диалог
+
+По умолчанию выбраны русский и английский. Оба языка можно менять, включая
+китайский. Для быстрого перевода выберите **Диалог → Установить языки из ZIP**
+и откройте Ling-dialog.zip без распаковки. Подойдут и два ранее установленных
+пакета камеры. Если для направления нет пакета, Ling использует загруженную
+модель GGUF, которая может работать медленнее.
+
+Нажмите **Начать диалог** и разрешите доступ к микрофону. Говорите по очереди,
+дожидаясь надписи «Слушаю». Пауза около 0,7 с завершает реплику. Длина реплики
+до 25 с. Можно говорить на любом из двух языков без строгого чередования.
+Пока Ling переводит и озвучивает ответ, микрофон закрыт. В ручном режиме кнопки
+с названиями языков записывают по одной фразе. Доступны ввод с клавиатуры,
+исправление отдельной реплики, повторное озвучивание, выделение и копирование.
+Для речи нужны установленные офлайн-голоса Android. Если голоса нет, будет
+доступен текст. При сворачивании или переключении вкладок запись останавливается.
+Последние 100 реплик хранятся в памяти открытого приложения отдельно от истории.
+Аудио на диск не записывается.
+
+Распознавание выполняют Whisper tiny Q5_1 и Silero VAD 6.2 через закреплённый
+whisper.cpp и общий с llama.cpp CPU-бэкенд ggml. При сборке Gradle запускает
+tools/prepare_speech.py и проверяет SHA-256 весов. Файл со всеми направлениями
+перевода создаётся командой `python3 tools/pack_camera_models.py dialog Ling-dialog.zip`.
+Проверка логики выполняется командой `gradle :app:testOptimizedUnitTest`.
+Для проверки на эмуляторе используются тестовые данные, см. tools/test_optimized.sh.
+
 ## Local model
 
-The model is not committed to Git and is not bundled into the APK.
+The optional GGUF translation model is not committed to Git and is not bundled into the APK.
 
 1. copy a compatible `.gguf` model to the Android device;
 2. open **Настройки → Локальная модель**;
