@@ -37,7 +37,11 @@ struct Cancellation {
     JNIEnv * env;
     jobject test;
     jmethodID method;
-    bool stopped() const { return env->CallBooleanMethod(test, method) || env->ExceptionCheck(); }
+    bool stopped() const {
+        if (env->ExceptionCheck()) return true;
+        const jboolean cancelled = env->CallBooleanMethod(test, method);
+        return env->ExceptionCheck() || cancelled == JNI_TRUE;
+    }
 };
 
 std::string transcribe(whisper_context * ctx, const std::vector<float> & audio,
