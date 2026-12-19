@@ -19,12 +19,8 @@ import org.junit.Test
 
 class CameraViewerTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
-    private fun find(label: String): AccessibilityNodeInfo? {
-        val root = inst.uiAutomation.rootInActiveWindow ?: return null
-        return root.findAccessibilityNodeInfosByText(label).firstOrNull {
-            it.text?.toString() == label || it.contentDescription?.toString() == label
-        }
-    }
+    private fun find(label: String): AccessibilityNodeInfo? =
+        inst.uiAutomation.rootInActiveWindow?.findControl(label)
 
     private fun awaitNode(label: String): AccessibilityNodeInfo {
         val end = SystemClock.elapsedRealtime() + 15000
@@ -38,7 +34,11 @@ class CameraViewerTest {
     private fun click(label: String) {
         var node: AccessibilityNodeInfo? = awaitNode(label)
         while (node != null) {
-            if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+            if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                inst.waitForIdleSync()
+                SystemClock.sleep(200)
+                return
+            }
             node = node.parent
         }
         error("Not clickable: $label")
@@ -54,7 +54,10 @@ class CameraViewerTest {
         bitmap.recycle()
         val activity = inst.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        val monitor = inst.addMonitor(IntentFilter(Intent.ACTION_GET_CONTENT),
+        val monitor = inst.addMonitor(IntentFilter(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            addDataType("image/*")
+        },
             Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().setData(Uri.fromFile(image))), true)
         try {
             click("Камера")
@@ -71,6 +74,7 @@ class CameraViewerTest {
             click("Показать целиком")
             click("Параметры просмотра")
             click("Диагностика OCR")
+            awaitNode("Вернуться к камере")
             inst.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
             awaitNode("Галерея")
             awaitNode("Настройки")

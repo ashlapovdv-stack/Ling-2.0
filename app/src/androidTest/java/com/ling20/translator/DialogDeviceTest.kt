@@ -38,9 +38,7 @@ class DialogDeviceTest {
     }
 
     private fun find(label: String): AccessibilityNodeInfo? =
-        inst.uiAutomation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)?.firstOrNull {
-            it.text?.toString() == label || it.contentDescription?.toString() == label
-        }
+        inst.uiAutomation.rootInActiveWindow?.findControl(label)
 
     private fun await(label: String): AccessibilityNodeInfo {
         val timeout = SystemClock.elapsedRealtime() + 20000
@@ -55,7 +53,11 @@ class DialogDeviceTest {
     private fun click(label: String) {
         var node: AccessibilityNodeInfo? = await(label)
         while (node != null) {
-            if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+            if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                inst.waitForIdleSync()
+                SystemClock.sleep(200)
+                return
+            }
             node = node.parent
         }
         error("Not clickable: $label")
