@@ -44,7 +44,7 @@ Implemented and CI-build verified:
 - Settings → History with clear-history action
 - Settings → Translation with default input/output languages
 - Settings → Camera with independent default input/output languages
-- Settings → Local model
+- Settings → Languages and models
 - Android Storage Access Framework picker for `.gguf` models
 - GGUF header validation and copy into app-private storage
 - llama.cpp pinned as a Git submodule
@@ -58,12 +58,25 @@ Implemented and CI-build verified:
 - Camera stage 1: full-screen CameraX preview, runtime camera permission, photo capture, gallery image selection, rear-camera torch control and language flags
 - Camera and gallery photo OCR with bundled PP-OCRv5 mobile models (ONNX Runtime). Detection runs at two scales. The inspection layer shows regions, rectified crops, recognition candidates and their disposition. Translation uses the installed offline text model.
 
+## Языки и модели
+
+Откройте **Настройки → Языки и модели → Установить из файла**. Ling определяет
+GGUF и ZIP по содержимому. Один архив Ling-dialog.zip содержит оба направления.
+Можно выбрать по очереди Ling-camera-to-RU.zip и Ling-camera-from-RU.zip.
+Уже установленные пакеты автоматически доступны и камере, и диалогу.
+В меню рядом с каждым установленным пакетом или моделью можно выбрать
+замену или удаление. Удаляется только копия в Ling.
+
+Размеры показаны для установленных файлов модели GGUF, распакованных пакетов
+и встроенных моделей распознавания речи. Голоса Android и кэш в сумму не входят.
+В «Озвучивании» выберите офлайн-голос отдельно для каждого языка, прослушайте
+пример или измените скорость от 0,5× до 2,0×. Параметры общие у перевода и диалога.
+
 ## Диалог
 
 По умолчанию выбраны русский и английский. Оба языка можно менять, включая
-китайский. Для быстрого перевода выберите **Диалог → Установить языки из ZIP**
-и откройте Ling-dialog.zip без распаковки. Подойдут и два ранее установленных
-пакета камеры. Если для направления нет пакета, Ling использует загруженную
+китайский. Установка общих пакетов описана выше. Если для направления нет
+пакета, Ling использует загруженную
 модель GGUF, которая может работать медленнее.
 
 Нажмите **Начать диалог** и разрешите доступ к микрофону. Говорите по очереди,
@@ -89,8 +102,8 @@ tools/prepare_speech.py и проверяет SHA-256 весов. Файл со 
 The optional GGUF translation model is not committed to Git and is not bundled into the APK.
 
 1. copy a compatible `.gguf` model to the Android device;
-2. open **Настройки → Локальная модель**;
-3. tap **Выбрать GGUF модель**;
+2. open **Настройки → Языки и модели**;
+3. tap **Установить из файла**;
 4. select the file;
 5. Ling copies it into app-private storage and loads it through llama.cpp.
 
@@ -126,7 +139,7 @@ translated overlay
 Settings
   ├─ Translation defaults
   ├─ Camera defaults
-  ├─ Local model
+  ├─ Languages and models
   └─ History
        ↓
      local SharedPreferences storage
@@ -160,8 +173,7 @@ Local builds require Python 3. Gradle runs `tools/prepare_ocr.py` to download ap
 ### Быстрый перевод камеры
 
 Перед сборкой выполните `bash tools/prepare_bergamot.sh`. Для камеры используется
-Mozilla Bergamot через translate-kit v0.1.0. Пакеты устанавливаются из ZIP кнопкой
-на экране камеры. Для перевода с английского и китайского на русский нужен
+Mozilla Bergamot через translate-kit v0.1.0. Пакеты устанавливаются в «Настройки → Языки и модели». Для перевода с английского и китайского на русский нужен
 Ling-camera-to-RU.zip. Обратные направления добавляет Ling-camera-from-RU.zip.
 Для китайского и русского используется промежуточный английский. После установки
 интернет не требуется. Нажатие на подпись открывает исходник и перевод, а кнопка

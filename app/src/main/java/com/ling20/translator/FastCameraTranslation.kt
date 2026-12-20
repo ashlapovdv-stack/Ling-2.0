@@ -8,7 +8,7 @@ import io.github.marcosholgado.translatekit.TranslationModel
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
-import java.util.UUID
+import java.io.InputStream
 import java.util.zip.ZipInputStream
 
 internal class CameraPacks(private val context: Context) {
@@ -16,22 +16,42 @@ internal class CameraPacks(private val context: Context) {
     private val manifest by lazy {
         JSONObject(context.assets.open("camera-packs.json").bufferedReader().use { it.readText() })
     }
-    private val packs = mapOf("to-RU" to setOf("zh-en", "en-ru"), "from-RU" to setOf("ru-en", "en-zh"))
-
-    fun missing(pair: String): Boolean = !directory(pair).isDirectory
-
-    private fun directory(pair: String): File {
-        val pack = packs.entries.first { pair in it.value }.key
-        return File(root, "$pack/$pair")
+    private val storage = PackStorage(root)
+    private val filesByPack by lazy {
+        manifest.keys().asSequence().groupBy { LanguagePack.forRoute(it.substringBefore('/')) }
     }
 
+    fun recover() = synchronized(writeLock) { storage.recover() }
+    fun remove(pack: LanguagePack) = synchronized(writeLock) { storage.remove(pack) }
+
+    private fun complete(pack: LanguagePack): Boolean = filesByPack.getValue(pack).all { name ->
+        val file = File(storage.folder(pack), name)
+        file.isFile && file.length() == manifest.getJSONObject(name).getLong("size")
+    }
+
+    fun inventory() = LanguagePack.entries.map { pack ->
+        val dir = storage.folder(pack)
+        PackStatus(pack, complete(pack), dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }, dir.exists())
+    }
+
+    fun missing(pair: String): Boolean = !complete(LanguagePack.forRoute(pair))
+    private fun directory(pair: String) = File(storage.folder(LanguagePack.forRoute(pair)), pair)
+
     fun install(uri: Uri, checkActive: () -> Unit = {}) {
-        val stage = File(root, "import-" + UUID.randomUUID())
-        check(stage.mkdirs()) { "Не удалось создать папку для пакета" }
-        try {
+        checkNotNull(context.contentResolver.openInputStream(uri)) { "Файл недоступен" }.use { input ->
+            install(input, checkActive = checkActive)
+        }
+    }
+
+    fun install(
+        input: InputStream,
+        required: LanguagePack? = null,
+        checkActive: () -> Unit = {},
+        beforeCommit: () -> Unit = {},
+    ): Set<LanguagePack> = synchronized(writeLock) {
+        storage.replace {
             val seen = mutableSetOf<String>()
-            val stream = checkNotNull(context.contentResolver.openInputStream(uri)) { "Файл недоступен" }
-            ZipInputStream(stream.buffered()).use { zip ->
+            ZipInputStream(input.buffered()).use { zip ->
                 val buffer = ByteArray(64 * 1024)
                 while (true) {
                     val entry = zip.nextEntry ?: break
@@ -41,8 +61,8 @@ internal class CameraPacks(private val context: Context) {
                     val size = spec.getLong("size")
                     val digest = MessageDigest.getInstance("SHA-256")
                     var bytes = 0L
-                    val pack = packs.entries.first { name.substringBefore('/') in it.value }.key
-                    val file = File(stage, "$pack/$name")
+                    val pack = LanguagePack.forRoute(name.substringBefore('/'))
+                    val file = File(storage.incoming(pack), name)
                     file.parentFile!!.mkdirs()
                     file.outputStream().buffered().use { output ->
                         while (true) {
@@ -59,27 +79,24 @@ internal class CameraPacks(private val context: Context) {
                     require(bytes == size && hash == spec.getString("sha256")) { "Файл модели повреждён" }
                 }
             }
-            val names = manifest.keys().asSequence().toSet()
-            val expected = packs.filterKeys { File(stage, it).isDirectory }
-            val directions = expected.values.flatten().toSet()
-            require(expected.isNotEmpty() && seen == names.filter { it.substringBefore('/') in directions }.toSet()) {
-                "Языковой пакет неполный"
+            val selected = LanguagePack.entries.filter { storage.incoming(it).isDirectory }.toSet()
+            require(selected.isNotEmpty() && seen == selected.flatMap { filesByPack.getValue(it) }.toSet()) {
+                "Языковой пакет неполный. Проверьте ZIP."
+            }
+            require(required == null || required in selected) {
+                "В этом ZIP нет пакета «${required?.title}»."
             }
             checkActive()
-            synchronized(CameraPacks::class.java) {
-                for (pack in expected.keys) {
-                    val dest = File(root, pack)
-                    check(dest.isDirectory || File(stage, pack).renameTo(dest)) { "Не удалось установить пакет" }
-                }
-            }
-        } finally {
-            if (stage.exists()) stage.deleteRecursively()
+            beforeCommit()
+            selected
         }
     }
 
+    private companion object { val writeLock = Any() }
+
     fun load(pair: String): TranslationModel {
         val directory = directory(pair)
-        check(directory.isDirectory) { "Требуется пакет Ling-camera-${directory.parentFile!!.name}.zip" }
+        check(!missing(pair)) { "Установите пакет «${LanguagePack.forRoute(pair).title}» в разделе «Языки и модели»." }
         val files = manifest.keys().asSequence().filter { it.startsWith("$pair/") }.associate {
             manifest.getJSONObject(it).getString("role") to File(directory, it.substringAfter('/')).absolutePath
         }

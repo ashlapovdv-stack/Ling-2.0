@@ -35,6 +35,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,6 +47,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
@@ -81,8 +84,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.job
@@ -121,6 +122,8 @@ internal fun CameraModeScreen(
     defaultTarget: Language,
     engine: LlamaTranslationEngine,
     modelReady: Boolean,
+    inventory: ModelInventory?,
+    onModels: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -173,29 +176,11 @@ internal fun CameraModeScreen(
     val target = Language.valueOf(targetName)
 
     val packs = remember { CameraPacks(context.applicationContext) }
-    val scope = rememberCoroutineScope()
-    var packVersion by remember { mutableStateOf(0) }
-    var importing by remember { mutableStateOf(false) }
-    var importError by remember { mutableStateOf<String?>(null) }
-    val needed = remember(ocrResult, source, target, packVersion) {
+    val needed = remember(ocrResult, source, target, inventory) {
         val sources = ocrResult?.let { result -> cameraCandidates(result, source.language, target).map { it.source } }
             ?: source.language?.let { listOf(it) } ?: Language.entries
-        sources.flatMap { cameraRoute(it, target) }.distinct().filter(packs::missing)
-    }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            importing = true
-            importError = null
-            try {
-                withContext(Dispatchers.IO) { packs.install(uri) }
-                packVersion++
-            } catch (e: Exception) {
-                coroutineContext.ensureActive()
-                importError = e.localizedMessage
-            } finally {
-                importing = false
-            }
-        }
+        sources.flatMap { cameraRoute(it, target) }.distinct()
+            .filter { inventory?.has(it) != true }.map { LanguagePack.forRoute(it) }.distinct()
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -246,7 +231,7 @@ internal fun CameraModeScreen(
         }
     }
 
-    LaunchedEffect(ocrResult, source.language, target, packVersion) {
+    LaunchedEffect(ocrResult, source.language, target, inventory) {
         val result = ocrResult
         progress = PhotoTranslation(emptyList(), 0, 0)
         translationError = null
@@ -426,14 +411,18 @@ internal fun CameraModeScreen(
                 .displayCutoutPadding().padding(start = 16.dp, end = 16.dp, top = if (viewing) 64.dp else 14.dp),
         )
 
-        if (needed.isNotEmpty() && layer == "Перевод") {
-            val packName = if (needed.first() in listOf("zh-en", "en-ru")) "to-RU" else "from-RU"
-            Column(Modifier.align(Alignment.TopCenter).padding(top = if (viewing && showLanguages) 124.dp else 72.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                Button(enabled = !importing, onClick = { picker.launch(arrayOf("*/*")) }) {
-                    Text(if (importing) "Устанавливаю пакет…" else "Выбрать Ling-camera-$packName.zip")
+        if (inventory != null && needed.isNotEmpty() && layer == "Перевод" && cameraError == null &&
+            (!viewing || ocrResult != null)) {
+            Surface(modifier = Modifier.align(Alignment.TopCenter).displayCutoutPadding()
+                .padding(start = 16.dp, end = 16.dp, top = if (viewing && showLanguages) 132.dp else 80.dp),
+                shape = RoundedCornerShape(16.dp), color = CameraOverlayStrong) {
+                androidx.compose.material3.TextButton(onClick = onModels) {
+                    Icon(Icons.Default.Settings, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (needed.size == 1) "Нужен пакет «${needed.first().title}»" else "Нужны языковые пакеты",
+                        color = Color.White)
+                    Icon(Icons.Default.ChevronRight, "Открыть настройки", tint = Color.White)
                 }
-                importError?.let { Text(it, color = Color.White, modifier = Modifier.background(CameraOverlayStrong)) }
             }
         }
 

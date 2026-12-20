@@ -19,8 +19,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val historyRepository = TranslationHistoryRepository(applicationContext)
-        val modelRepository = ModelRepository(applicationContext)
-        val engine = LlamaTranslationEngine()
+        val models = ViewModelProvider(this)[LanguageModels::class.java]
         val dialogBook = ViewModelProvider(this)[DialogBook::class.java]
 
         setContent {
@@ -39,8 +38,7 @@ class MainActivity : ComponentActivity() {
                 LingApp(
                     dialogBook = dialogBook,
                     historyRepository = historyRepository,
-                    modelRepository = modelRepository,
-                    engine = engine,
+                    models = models,
                 )
             }
         }

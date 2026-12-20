@@ -27,7 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -39,7 +39,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 
 @Composable
-internal fun DialogScreen(book: DialogBook, engine: TranslationEngine, modelReady: Boolean, loading: Boolean) {
+internal fun DialogScreen(
+    book: DialogBook,
+    engine: TranslationEngine,
+    modelReady: Boolean,
+    loading: Boolean,
+    inventory: ModelInventory?,
+    onModels: () -> Unit,
+) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val view = LocalView.current
@@ -48,15 +55,15 @@ internal fun DialogScreen(book: DialogBook, engine: TranslationEngine, modelRead
     val session = remember { DialogSession(context.applicationContext, scope, book, engine, tts) }
     val languages = book.languages
     val busy = session.busy
-    val needsPacks = session.missing.isNotEmpty() && !modelReady
+    val missing = remember(languages, inventory) {
+        (cameraRoute(languages.first, languages.second) + cameraRoute(languages.second, languages.first))
+            .filter { inventory?.has(it) != true }.map { LanguagePack.forRoute(it) }.distinct()
+    }
+    val needsPacks = missing.isNotEmpty() && !modelReady
     var pending by remember { mutableStateOf<Language?>(null) }
-    var showPacks by remember { mutableStateOf(false) }
     var showClear by remember { mutableStateOf(false) }
     var showInput by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<DialogLine?>(null) }
-    val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-        if (it != null) session.install(it)
-    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) session.begin(pending)
         else if (!granted) session.notice = "Разрешите микрофон в настройках приложения или введите фразу с клавиатуры."
@@ -75,7 +82,7 @@ internal fun DialogScreen(book: DialogBook, engine: TranslationEngine, modelRead
     // Leaving the tab, locking the screen or switching apps always requires an explicit restart.
     DisposableEffect(owner, session) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE && session.phase != DialogPhase.IMPORTING) session.stop()
+            if (event == Lifecycle.Event.ON_PAUSE) session.stop()
         }
         owner.lifecycle.addObserver(observer)
         onDispose {
@@ -100,9 +107,6 @@ internal fun DialogScreen(book: DialogBook, engine: TranslationEngine, modelRead
             if (!compact || !busy) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Диалог", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold)
-                IconButton(enabled = !busy, onClick = { showPacks = true }) {
-                    Icon(Icons.Default.FolderOpen, "Языковые пакеты")
-                }
                 IconButton(onClick = {
                     book.sound = !book.sound
                     if (!book.sound && session.phase == DialogPhase.SPEAKING) tts.stop()
@@ -138,21 +142,23 @@ internal fun DialogScreen(book: DialogBook, engine: TranslationEngine, modelRead
                     if (!compact) {
                         Box(Modifier.size(88.dp).background(Color(0xFFE2EEFF), CircleShape),
                             contentAlignment = Alignment.Center) {
-                            Icon(if (needsPacks) Icons.Default.FolderOpen else Icons.Default.GraphicEq, null,
+                            Icon(if (needsPacks) Icons.Default.Settings else Icons.Default.GraphicEq, null,
                                 Modifier.size(46.dp), tint = MaterialTheme.colorScheme.primary)
                         }
                     }
-                    Text(if (needsPacks) "Нужны языковые пакеты" else "Говорите по очереди",
+                    Text(if (needsPacks && loading) "Проверяю модели…" else if (needsPacks) "Нужны языковые пакеты" else "Говорите по очереди",
                         style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center)
                     Text(
-                        if (needsPacks) "Выберите Ling-dialog.zip без распаковки. Он содержит оба направления перевода."
+                        if (needsPacks && loading) "Подготовка диалога"
+                        else if (needsPacks && missing.size == 1) "В разделе «Языки и модели» установите пакет «${missing.first().title}»."
+                        else if (needsPacks) "В разделе «Языки и модели» установите пакеты для обоих направлений. Они общие с камерой."
                         else "Ling определит язык и переведёт фразу после паузы. Дождитесь «Слушаю» перед следующей репликой.",
                         Modifier.padding(horizontal = 12.dp), textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (!needsPacks && session.missing.isNotEmpty() && !busy) {
-                        TextButton(onClick = { showPacks = true }) { Text("Ускорить перевод · Установить пакеты") }
+                    if (!needsPacks && missing.isNotEmpty() && !busy) {
+                        TextButton(onClick = onModels) { Text("Ускорить перевод в настройках") }
                     }
                 }
             } else {
@@ -205,7 +211,7 @@ internal fun DialogScreen(book: DialogBook, engine: TranslationEngine, modelRead
                 onClick = {
                     when {
                         busy -> session.stop()
-                        needsPacks -> importer.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+                        needsPacks -> onModels()
                         else -> listen(null)
                     }
                 },
@@ -215,15 +221,13 @@ internal fun DialogScreen(book: DialogBook, engine: TranslationEngine, modelRead
             ) {
                 Icon(when {
                     busy -> Icons.Default.Stop
-                    needsPacks -> Icons.Default.FolderOpen
+                    needsPacks -> Icons.Default.Settings
                     else -> Icons.Default.GraphicEq
                 }, null)
                 Spacer(Modifier.width(8.dp))
                 Text(when {
-                    session.phase == DialogPhase.IMPORTING -> "Отменить"
                     busy -> "Остановить"
-                    needsPacks && loading -> "Выбрать ZIP с языками"
-                    needsPacks -> "Установить языки из ZIP"
+                    needsPacks -> "Открыть настройки"
                     book.lines.isEmpty() -> "Начать диалог"
                     else -> "Продолжить диалог"
                 }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -242,22 +246,6 @@ internal fun DialogScreen(book: DialogBook, engine: TranslationEngine, modelRead
             showClear = false
         }) { Text("Очистить") } },
         dismissButton = { TextButton(onClick = { showClear = false }) { Text("Отмена") } },
-    )
-    if (showPacks) AlertDialog(
-        onDismissRequest = { showPacks = false },
-        title = { Text("Языковые пакеты") },
-        text = {
-            Text(if (session.missing.isEmpty()) "Быстрый перевод подключён для всех трёх языков. Камера и диалог используют одни и те же пакеты."
-                else "Для быстрого перевода выберите файл Ling-dialog.zip. Пакеты камеры тоже подходят.\n\nНе хватает пакетов для перевода ${session.missing.joinToString(" и ")}."
-                    + if (modelReady) "\n\nПока используется локальная модель GGUF. Перевод может занять больше времени." else "")
-        },
-        confirmButton = {
-            if (session.missing.isNotEmpty()) TextButton(onClick = {
-                showPacks = false
-                importer.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
-            }) { Text("Выбрать ZIP") }
-        },
-        dismissButton = { TextButton(onClick = { showPacks = false }) { Text("Закрыть") } },
     )
     if (showInput) {
         val original = editing

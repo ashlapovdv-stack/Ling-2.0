@@ -21,3 +21,21 @@ internal fun AccessibilityNodeInfo.findControl(label: String): AccessibilityNode
     }
     return null
 }
+
+// Dropdowns may be separate accessibility windows from their parent activity.
+internal fun UiAutomation.findInApp(label: String): AccessibilityNodeInfo? {
+    currentRoot()?.findControl(label)?.let { return it }
+    val info = serviceInfo ?: return null
+    val retrieve = android.accessibilityservice.AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+    if (info.flags and retrieve == 0) {
+        info.flags = info.flags or retrieve
+        serviceInfo = info
+    }
+    for (window in windows) {
+        val root = window.root ?: continue
+        if (root.packageName?.toString() == "com.ling20.translator") {
+            root.findControl(label)?.let { return it }
+        }
+    }
+    return null
+}

@@ -64,6 +64,8 @@ internal class SpeechWindow {
 
 internal data class SpokenLine(val language: Language, val text: String)
 
+internal val speechAssets = listOf("ggml-tiny-q5_1.bin", "ggml-silero-v6.2.0.bin")
+
 // Only the signed app assets are copied. The cache contains weights, never recordings.
 private fun Context.speechAsset(name: String): String {
     val dest = File(cacheDir, name)
@@ -84,8 +86,8 @@ private fun Context.speechAsset(name: String): String {
 /** Single owner on the worker dispatcher. A cancelled decode exits before close can free it. */
 internal class DialogSpeech(private val context: Context) : AutoCloseable {
     private var handle = SpeechNative.open(
-        context.speechAsset("ggml-tiny-q5_1.bin"),
-        context.speechAsset("ggml-silero-v6.2.0.bin"),
+        context.speechAsset(speechAssets[0]),
+        context.speechAsset(speechAssets[1]),
     )
 
     private val simplified by lazy {

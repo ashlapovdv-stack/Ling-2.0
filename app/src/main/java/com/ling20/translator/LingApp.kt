@@ -4,8 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,7 +54,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -116,8 +116,7 @@ private const val PREF_CAMERA_DEFAULT_TARGET = "camera_default_target_language"
 internal fun LingApp(
     dialogBook: DialogBook,
     historyRepository: TranslationHistoryRepository,
-    modelRepository: ModelRepository,
-    engine: LlamaTranslationEngine,
+    models: LanguageModels,
 ) {
     val context = LocalContext.current
     val appScope = rememberCoroutineScope()
@@ -165,10 +164,24 @@ internal fun LingApp(
     val viewingPhoto = section == AppSection.CAMERA && photoUri != null
     var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
     var history by remember { mutableStateOf(historyRepository.load()) }
-    var engineReady by remember { mutableStateOf(engine.isReady) }
-    var modelName by remember { mutableStateOf(engine.loadedModelName) }
-    var modelLoading by remember { mutableStateOf(true) }
-    var modelError by remember { mutableStateOf<String?>(null) }
+    val engine = models.engine
+    val engineReady = models.ready
+    val modelLoading = models.loading
+    val cameraState = rememberSaveableStateHolder()
+    var modelOrigin by rememberSaveable { mutableStateOf<AppSection?>(null) }
+    fun openModels() {
+        modelOrigin = section
+        section = AppSection.SETTINGS
+        settingsPage = SettingsPage.MODEL
+    }
+    fun backFromSettings() {
+        if (settingsPage == SettingsPage.MODEL) section = modelOrigin ?: AppSection.SETTINGS
+        modelOrigin = null
+        settingsPage = SettingsPage.ROOT
+    }
+    BackHandler(enabled = section == AppSection.SETTINGS && settingsPage != SettingsPage.ROOT) {
+        backFromSettings()
+    }
     var defaultSourceName by remember { mutableStateOf(initialDefaultSource.name) }
     var defaultTargetName by remember { mutableStateOf(initialDefaultTarget.name) }
     var cameraDefaultSourceName by remember { mutableStateOf(initialCameraDefaultSource.name) }
@@ -199,28 +212,13 @@ internal fun LingApp(
     val cameraDefaultTarget = runCatching { Language.valueOf(cameraDefaultTargetName) }
         .getOrDefault(initialCameraDefaultTarget)
 
-    fun syncEngine() {
-        engineReady = engine.isReady
-        modelName = engine.loadedModelName
-    }
-
-    LaunchedEffect(Unit) {
-        modelRepository.currentModel()?.let { installed ->
-            val result = withContext(Dispatchers.Default) {
-                runCatching { engine.loadModel(installed) }
-            }
-            modelError = result.exceptionOrNull()?.message
-        }
-        syncEngine()
-        modelLoading = false
-    }
-
     Scaffold(
         containerColor = ScreenBackground,
         bottomBar = {
             if (!viewingPhoto) BottomModes(section) { next ->
                 section = next
-                if (next != AppSection.SETTINGS) settingsPage = SettingsPage.ROOT
+                settingsPage = SettingsPage.ROOT
+                modelOrigin = null
             }
         },
     ) { padding ->
@@ -273,7 +271,7 @@ internal fun LingApp(
                     onTranslate = {
                         val clean = input.trim()
                         if (!engineReady) {
-                            output = "Откройте Настройки → Локальная модель и выберите GGUF-файл."
+                            openModels()
                         } else if (clean.isNotEmpty() && !translating) {
                             val resolvedSource = runCatching {
                                 sourceOption.language ?: detectSupportedLanguage(clean)
@@ -317,30 +315,32 @@ internal fun LingApp(
                     onClearResult = { output = "" },
                 )
 
-                AppSection.CAMERA -> CameraModeScreen(
-                    selectedImageUri = photoUri,
-                    onImageSelected = { photoUri = it },
-                    defaultSource = cameraDefaultSource.language,
-                    defaultTarget = cameraDefaultTarget,
-                    engine = engine,
-                    modelReady = engineReady,
-                )
+                AppSection.CAMERA -> cameraState.SaveableStateProvider("camera") {
+                    CameraModeScreen(
+                        selectedImageUri = photoUri,
+                        onImageSelected = { photoUri = it },
+                        defaultSource = cameraDefaultSource.language,
+                        defaultTarget = cameraDefaultTarget,
+                        engine = engine,
+                        modelReady = engineReady,
+                        inventory = models.inventory,
+                        onModels = ::openModels,
+                    )
+                }
 
-                AppSection.DIALOG -> DialogScreen(dialogBook, engine, engineReady, modelLoading)
+                AppSection.DIALOG -> DialogScreen(dialogBook, engine, engineReady, modelLoading,
+                    models.inventory, ::openModels)
 
                 AppSection.SETTINGS -> when (settingsPage) {
                     SettingsPage.ROOT -> SettingsRoot(
-                        engineReady = engineReady,
-                        modelLoading = modelLoading,
-                        modelName = modelName ?: modelRepository.currentModel()?.displayName,
-                        modelError = modelError,
+                        models = models,
                         historyCount = history.size,
                         defaultSource = defaultSource,
                         cameraDefaultSource = cameraDefaultSource,
                         cameraDefaultTarget = cameraDefaultTarget,
                         onTranslation = { settingsPage = SettingsPage.TRANSLATION },
                         onCamera = { settingsPage = SettingsPage.CAMERA },
-                        onModel = { settingsPage = SettingsPage.MODEL },
+                        onModel = ::openModels,
                         onHistory = { settingsPage = SettingsPage.HISTORY },
                     )
 
@@ -405,15 +405,16 @@ internal fun LingApp(
                         },
                     )
 
-                    SettingsPage.MODEL -> ModelSettings(
-                        repository = modelRepository,
-                        engine = engine,
-                        engineReady = engineReady,
-                        onBack = { settingsPage = SettingsPage.ROOT },
-                        onChanged = {
-                            modelError = null
-                            syncEngine()
+                    SettingsPage.MODEL -> LanguageModelsScreen(
+                        models = models,
+                        translating = translating,
+                        hint = when (modelOrigin) {
+                            AppSection.TRANSLATE -> if (!engineReady) "Для перевода текста установите модель GGUF." else null
+                            AppSection.DIALOG, AppSection.CAMERA -> if (models.inventory?.installedCount != 2)
+                                "Выберите общий ZIP или нужный пакет. Распаковывать архив не нужно." else null
+                            else -> null
                         },
+                        onBack = ::backFromSettings,
                     )
 
                     SettingsPage.HISTORY -> HistoryScreen(
@@ -1017,10 +1018,7 @@ private fun detectSupportedLanguage(text: String): Language {
 
 @Composable
 private fun SettingsRoot(
-    engineReady: Boolean,
-    modelLoading: Boolean,
-    modelName: String?,
-    modelError: String?,
+    models: LanguageModels,
     historyCount: Int,
     defaultSource: SourceLanguageOption,
     cameraDefaultSource: SourceLanguageOption,
@@ -1054,14 +1052,16 @@ private fun SettingsRoot(
         )
 
         SettingsRow(
-            icon = { Icon(Icons.Default.Translate, contentDescription = null) },
-            title = "Локальная модель",
+            icon = { Icon(Icons.Default.Language, contentDescription = null) },
+            title = "Языки и модели",
             subtitle = when {
-                modelLoading -> "Проверяю модель…"
-                modelError != null -> "Ошибка: $modelError"
-                engineReady -> modelName ?: "Модель загружена"
-                modelName != null -> "$modelName · не загружена"
-                else -> "Выберите GGUF-файл"
+                models.inventory == null -> if (models.loading) "Проверяю файлы…" else "Проверьте установку"
+                else -> "Пакеты ${models.inventory?.installedCount} из 2 · " + when {
+                    models.loading -> "Загружаю GGUF…"
+                    models.ready -> "GGUF активна"
+                    models.inventory?.model != null -> "Ошибка GGUF"
+                    else -> "Без GGUF"
+                }
             },
             onClick = onModel,
         )
@@ -1256,103 +1256,6 @@ private fun SourceLanguageOption.settingsLabel(): String = when (this) {
 }
 
 @Composable
-private fun ModelSettings(
-    repository: ModelRepository,
-    engine: LlamaTranslationEngine,
-    engineReady: Boolean,
-    onBack: () -> Unit,
-    onChanged: () -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    var installed by remember { mutableStateOf(repository.currentModel()) }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            busy = true
-            error = null
-            scope.launch {
-                val result = runCatching {
-                    val imported = repository.importModel(uri)
-                    withContext(Dispatchers.Default) { engine.loadModel(imported) }
-                    imported
-                }
-                result.onSuccess {
-                    installed = it
-                    onChanged()
-                }.onFailure {
-                    error = it.message ?: "Не удалось загрузить модель"
-                }
-                busy = false
-            }
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Назад")
-            }
-            Text("Локальная модель", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        }
-
-        installed?.let { model ->
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(model.displayName, fontWeight = FontWeight.SemiBold)
-                    Text(formatBytes(model.sizeBytes), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(if (engineReady) "Модель активна" else "Модель сохранена, но не активна")
-                }
-            }
-        }
-
-        if (error != null) {
-            Text("Ошибка: $error", color = MaterialTheme.colorScheme.error)
-        }
-
-        Button(
-            onClick = { picker.launch(arrayOf("*/*")) },
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            Text(if (busy) "  Загружаю…" else "Выбрать GGUF-модель")
-        }
-
-        if (installed != null) {
-            OutlinedButton(
-                onClick = {
-                    engine.unloadModel()
-                    repository.removeModel()
-                    installed = null
-                    onChanged()
-                },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Удалить модель с устройства")
-            }
-        }
-
-        Text(
-            "Модель хранится только на устройстве. Для первой версии рекомендуется Qwen3-0.6B GGUF Q4.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
 private fun SettingsRow(
     icon: @Composable () -> Unit,
     title: String,
@@ -1516,10 +1419,4 @@ private fun ModeTile(
             )
         }
     }
-}
-
-private fun formatBytes(bytes: Long): String {
-    val mb = bytes / (1024.0 * 1024.0)
-    return if (mb >= 1024.0) String.format(Locale.US, "%.2f GB", mb / 1024.0)
-    else String.format(Locale.US, "%.0f MB", mb)
 }

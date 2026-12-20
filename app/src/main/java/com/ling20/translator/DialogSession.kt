@@ -1,7 +1,6 @@
 package com.ling20.translator
 
 import android.content.Context
-import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -85,7 +84,6 @@ internal suspend fun runDialog(
 internal enum class DialogPhase(val title: String) {
     IDLE(""), STARTING("Подготовка…"), LISTENING("Слушаю"), RECORDING("Идёт запись"),
     DECODING("Распознаю…"), TRANSLATING("Перевожу…"), SPEAKING("Озвучиваю"),
-    IMPORTING("Устанавливаю пакеты…"),
 }
 
 internal class DialogSession(
@@ -102,12 +100,7 @@ internal class DialogSession(
     var notice by mutableStateOf<String?>(null)
     var current by mutableStateOf<SpokenLine?>(null)
         private set
-    var missing by mutableStateOf(missingDirections())
-        private set
     val busy get() = phase != DialogPhase.IDLE
-
-    private fun missingDirections(): List<String> = listOf("en-ru" to "на русский", "ru-en" to "с русского")
-        .filter { packs.missing(it.first) }.map { it.second }
 
     private fun launch(initial: DialogPhase, action: suspend () -> Unit) {
         if (busy) return
@@ -146,18 +139,6 @@ internal class DialogSession(
         phase = DialogPhase.IDLE
     }
 
-    fun install(uri: Uri) = launch(DialogPhase.IMPORTING) {
-        try {
-            withContext(Dispatchers.IO) {
-                val job = currentCoroutineContext()
-                packs.install(uri) { job.ensureActive() }
-            }
-        } finally {
-            missing = missingDirections()
-        }
-        notice = if (missing.isEmpty()) "Языковые пакеты установлены." else "Остался пакет для перевода ${missing.first()}."
-    }
-
     fun replay(line: SpokenLine) = launch(DialogPhase.SPEAKING) {
         notice = tts.speakAndWait("replay", line.text, line.language)
     }
@@ -186,7 +167,7 @@ internal class DialogSession(
                             if (cameraRoute(input.language, target).none(packs::missing)) {
                                 fast.translate(input.text, input.language, target)
                             } else {
-                                check(engine.isReady) { "Откройте языковые пакеты и установите ZIP для диалога." }
+                                check(engine.isReady) { "Установите пакеты в разделе «Языки и модели»." }
                                 engine.translatePhotoLine(input.text, input.language, target) { !job.isActive }
                             }
                         },

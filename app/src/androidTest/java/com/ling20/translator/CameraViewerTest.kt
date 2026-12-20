@@ -20,7 +20,7 @@ import org.junit.Test
 class CameraViewerTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private fun find(label: String): AccessibilityNodeInfo? =
-        inst.uiAutomation.currentRoot()?.findControl(label)
+        inst.uiAutomation.findInApp(label)
 
     private fun awaitNode(label: String): AccessibilityNodeInfo {
         val end = SystemClock.elapsedRealtime() + 15000
