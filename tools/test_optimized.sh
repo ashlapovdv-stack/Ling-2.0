@@ -69,7 +69,7 @@ run_suite() {
 }
 run_suite conversation -e class "$pkg.DialogDeviceTest#openStopAndLeaveTheConversation"
 mkdir -p "$RUNNER_TEMP/dialog-screens"
-for screen in dialog-start.png dialog-translation.png dialog-timeout.png; do
+for screen in dialog-start.png dialog-translation.png dialog-listening.png dialog-timeout.png; do
     if adb shell test -f "$fixtures/$screen"; then
         adb pull "$fixtures/$screen" "$RUNNER_TEMP/dialog-screens/"
     fi

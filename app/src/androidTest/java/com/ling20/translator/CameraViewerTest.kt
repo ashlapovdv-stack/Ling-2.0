@@ -20,7 +20,7 @@ import org.junit.Test
 class CameraViewerTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private fun find(label: String): AccessibilityNodeInfo? =
-        inst.uiAutomation.rootInActiveWindow?.findControl(label)
+        inst.uiAutomation.currentRoot()?.findControl(label)
 
     private fun awaitNode(label: String): AccessibilityNodeInfo {
         val end = SystemClock.elapsedRealtime() + 15000
@@ -72,6 +72,7 @@ class CameraViewerTest {
             assertNull(find("Настройки"))
             click("Параметры просмотра")
             click("Показать целиком")
+            awaitNode("Вернуться к камере")
             click("Параметры просмотра")
             click("Диагностика OCR")
             awaitNode("Вернуться к камере")

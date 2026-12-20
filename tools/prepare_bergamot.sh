@@ -26,6 +26,7 @@ apply_android_patch() {
     fi
 }
 apply_android_patch . android-bergamot
+apply_android_patch third_party/translations android-marian
 apply_android_patch third_party/translations/inference/marian-fork/src/3rd_party/ruy android-ruy
 
 # Stage the pinned JNI bindings in the library's standard Kotlin source set.

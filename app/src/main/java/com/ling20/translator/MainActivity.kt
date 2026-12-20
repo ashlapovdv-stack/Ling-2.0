@@ -1,6 +1,8 @@
 package com.ling20.translator
 
 import android.os.Bundle
+import android.os.Build
+import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.lifecycle.ViewModelProvider
@@ -11,6 +13,10 @@ import androidx.compose.ui.graphics.Color
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 35) {
+            // The edge-to-edge status bar sits over the light app background.
+            WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true
+        }
 
         val historyRepository = TranslationHistoryRepository(applicationContext)
         val modelRepository = ModelRepository(applicationContext)

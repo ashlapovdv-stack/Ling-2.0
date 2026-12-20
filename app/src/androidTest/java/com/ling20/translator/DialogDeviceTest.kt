@@ -41,7 +41,7 @@ class DialogDeviceTest {
     }
 
     private fun find(label: String): AccessibilityNodeInfo? =
-        inst.uiAutomation.rootInActiveWindow?.findControl(label)
+        inst.uiAutomation.currentRoot()?.findControl(label)
 
     private fun await(label: String): AccessibilityNodeInfo {
         val timeout = SystemClock.elapsedRealtime() + 20000
@@ -88,7 +88,7 @@ class DialogDeviceTest {
             click("Выключить озвучивание")
             click("Ввести фразу")
             await("Перевести")
-            val root = inst.uiAutomation.rootInActiveWindow
+            val root = checkNotNull(inst.uiAutomation.currentRoot())
             fun editable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
                 if (node.isEditable) return node
                 for (i in 0 until node.childCount) {
@@ -110,6 +110,7 @@ class DialogDeviceTest {
             capture("dialog-translation.png")
             click("Продолжить диалог")
             await("Слушаю")
+            capture("dialog-listening.png")
             click("Остановить")
             await("Продолжить диалог")
             click("Продолжить диалог")
