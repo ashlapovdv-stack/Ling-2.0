@@ -53,8 +53,15 @@ class LanguageModelsDeviceTest {
     }
 
     private fun scroll(node: AccessibilityNodeInfo, forward: Boolean): Boolean {
-        if (node.isScrollable && node.performAction(if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-                else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) return true
+        // A slider can also consume SCROLL_FORWARD. Only page the vertical list.
+        val action = if (forward) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN
+            else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP
+        if (node.isScrollable && node.rangeInfo == null) {
+            if (node.performAction(action.id)) return true
+            val page = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            if (node.performAction(page)) return true
+        }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             if (scroll(child, forward)) return true
@@ -62,12 +69,22 @@ class LanguageModelsDeviceTest {
         return false
     }
 
-    private fun scrollPage(forward: Boolean) {
-        repeat(3) {
-            scroll(checkNotNull(inst.uiAutomation.currentRoot()), forward)
+    // The list grows when the asynchronous Android voice inventory arrives.
+    // Wait for the target to be on screen instead of assuming a fixed page count.
+    private fun scrollTo(label: String, forward: Boolean) {
+        val timeout = SystemClock.elapsedRealtime() + 15000
+        while (SystemClock.elapsedRealtime() < timeout) {
+            if (find(label)?.isVisibleToUser == true) {
+                inst.waitForIdleSync()
+                SystemClock.sleep(400)
+                if (find(label)?.isVisibleToUser == true) return
+            }
+            inst.uiAutomation.currentRoot()?.let { scroll(it, forward) }
             inst.waitForIdleSync()
-            SystemClock.sleep(450)
+            SystemClock.sleep(600)
         }
+        capture("settings-timeout.png")
+        error("Unable to scroll to $label")
     }
 
     private fun select(file: File) {
@@ -96,7 +113,7 @@ class LanguageModelsDeviceTest {
             await("Пакет «С русского»")
             capture("settings-models.png")
             Log.i("LingSettingsTest", "Installed GGUF and both packs present after upgrade")
-            scrollPage(true)
+            scrollTo("Быстрее", true)
             await("Скорость речи")
             click("Быстрее")
             await("1,1×")
@@ -104,11 +121,12 @@ class LanguageModelsDeviceTest {
             capture("settings-voice.png")
             click("Назад")
             click("Языки и модели")
-            scrollPage(true)
+            await("Активна")
+            scrollTo("Медленнее", true)
             await("1,1×")
             click("Медленнее")
             await("1,0×")
-            scrollPage(false)
+            scrollTo("Действия с моделью", false)
             Log.i("LingSettingsTest", "Speech rate persisted")
             val bad = fixture("broken.gguf")
             bad.outputStream().use { it.write(byteArrayOf(71, 71, 85, 70, 0, 0, 0, 0)) }
@@ -119,6 +137,7 @@ class LanguageModelsDeviceTest {
             click("Закрыть")
             await("Активна")
             await("test-model.gguf")
+            Log.i("LingSettingsTest", "Invalid file left previous model active")
             select(fixture("fixture.gguf"))
             await("Заменить модель GGUF?")
             click("Заменить")
@@ -141,11 +160,14 @@ class LanguageModelsDeviceTest {
             await("Удалить пакет «На русский»?")
             click("Удалить")
             await("Не установлен")
+            capture("settings-one-pack.png")
             val packs = CameraPacks(context)
             assertTrue(packs.missing("en-ru"))
             assertFalse(packs.missing("ru-en"))
             click("Диалог")
             assertNull(find("Языковые пакеты"))
+            await("Открыть настройки")
+            capture("settings-from-dialog.png")
             click("Открыть настройки")
             await("Языки и модели")
             select(fixture("Ling-camera-to-RU.zip"))

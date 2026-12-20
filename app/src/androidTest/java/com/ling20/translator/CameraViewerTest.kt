@@ -28,6 +28,11 @@ class CameraViewerTest {
             find(label)?.let { return it }
             SystemClock.sleep(150)
         }
+        val screen = inst.uiAutomation.takeScreenshot()
+        val path = File(inst.targetContext.filesDir, "device-tests/camera-viewer-timeout.png")
+        path.parentFile?.mkdirs()
+        path.outputStream().use { screen.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        screen.recycle()
         error("Missing UI element: $label")
     }
 

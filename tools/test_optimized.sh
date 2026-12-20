@@ -82,12 +82,12 @@ run_suite() {
 }
 run_suite settings -e class "$pkg.LanguageModelsDeviceTest"
 run_suite conversation -e class "$pkg.DialogDeviceTest#openStopAndLeaveTheConversation"
+run_suite camera -e package "$pkg" -e notClass "$pkg.DialogDeviceTest,$pkg.LanguageModelsDeviceTest"
 mkdir -p "$RUNNER_TEMP/dialog-screens"
-for screen in settings-root.png settings-models.png settings-voice.png settings-timeout.png dialog-start.png dialog-translation.png dialog-listening.png dialog-timeout.png; do
+for screen in camera-viewer-timeout.png settings-root.png settings-models.png settings-voice.png settings-one-pack.png settings-from-dialog.png settings-timeout.png dialog-start.png dialog-translation.png dialog-listening.png dialog-timeout.png; do
     if adb shell test -f "$fixtures/$screen"; then
         adb pull "$fixtures/$screen" "$RUNNER_TEMP/dialog-screens/"
     fi
 done
-run_suite camera -e package "$pkg" -e notClass "$pkg.DialogDeviceTest,$pkg.LanguageModelsDeviceTest"
 run_suite speech -e class "$pkg.DialogDeviceTest#realOfflineVoiceAndLanguagePacks"
 exit "$failed"
