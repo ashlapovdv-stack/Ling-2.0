@@ -2,7 +2,10 @@
 #include <android/log.h>
 
 #include <algorithm>
+#include <chrono>
+#include <functional>
 #include <mutex>
+#include <list>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -17,7 +20,7 @@ constexpr uint32_t CONTEXT_SIZE = 4096;
 constexpr uint32_t BATCH_SIZE = 512;
 constexpr int MAX_GENERATION_TOKENS = 1792;
 
-std::mutex g_mutex;
+std::timed_mutex g_mutex;
 llama_model * g_model = nullptr;
 const llama_vocab * g_vocab = nullptr;
 bool g_backend_initialized = false;
@@ -42,7 +45,26 @@ std::string from_jstring(JNIEnv * env, jstring value) {
     return result;
 }
 
+// Protected by g_mutex. Only an identical token prefix may survive between
+// requests. Cached complete outputs belong to the currently loaded model.
+llama_context * g_photo_ctx = nullptr;
+std::vector<llama_token> g_photo_prompt;
+struct CachedPhotoLine {
+    std::string prompt;
+    int budget;
+    std::string output;
+};
+std::list<CachedPhotoLine> g_photo_lines;
+
+void release_photo_context() {
+    if (g_photo_ctx != nullptr) llama_free(g_photo_ctx);
+    g_photo_ctx = nullptr;
+    g_photo_prompt.clear();
+}
+
 void free_model_locked() {
+    release_photo_context();
+    g_photo_lines.clear();
     if (g_model != nullptr) {
         llama_model_free(g_model);
         g_model = nullptr;
@@ -121,11 +143,21 @@ std::vector<llama_token> tokenize(const std::string & text) {
     return tokens;
 }
 
-std::string generate_locked(const std::string & raw_prompt, int max_tokens) {
+std::string generate_locked(const std::string & raw_prompt, int max_tokens,
+                            const std::function<void()> & check_stop, bool photo) {
     if (g_model == nullptr || g_vocab == nullptr) throw std::runtime_error("Модель не загружена");
     if (raw_prompt.empty()) throw std::runtime_error("Пустой запрос");
 
     max_tokens = std::clamp(max_tokens, 16, MAX_GENERATION_TOKENS);
+    if (photo) {
+        for (auto it = g_photo_lines.begin(); it != g_photo_lines.end(); ++it) {
+            if (it->budget == max_tokens && it->prompt == raw_prompt) {
+                g_photo_lines.splice(g_photo_lines.begin(), g_photo_lines, it);
+                return g_photo_lines.front().output;
+            }
+        }
+    }
+
     const std::string prompt = apply_chat_template(raw_prompt);
     std::vector<llama_token> prompt_tokens = tokenize(prompt);
 
@@ -135,7 +167,7 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens) {
     }
 
     llama_context_params ctx_params = llama_context_default_params();
-    ctx_params.n_ctx = CONTEXT_SIZE;
+    ctx_params.n_ctx = photo ? static_cast<uint32_t>(prompt_tokens.size() + max_tokens + 8) : CONTEXT_SIZE;
     ctx_params.n_batch = BATCH_SIZE;
     const unsigned hw_threads = std::max(2u, std::thread::hardware_concurrency());
     const unsigned threads = std::min(4u, hw_threads);
@@ -143,7 +175,14 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens) {
     ctx_params.n_threads_batch = static_cast<int32_t>(threads);
     ctx_params.no_perf = true;
 
-    llama_context * ctx = llama_init_from_model(g_model, ctx_params);
+    if (!photo || (g_photo_ctx && llama_n_ctx(g_photo_ctx) < ctx_params.n_ctx)) {
+        release_photo_context();
+    }
+    llama_context * ctx = g_photo_ctx;
+    if (ctx == nullptr) {
+        ctx = llama_init_from_model(g_model, ctx_params);
+        if (photo) g_photo_ctx = ctx;
+    }
     if (ctx == nullptr) throw std::runtime_error("Не удалось создать контекст llama.cpp");
 
     llama_sampler * sampler = nullptr;
@@ -158,7 +197,18 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens) {
         llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
 
         size_t offset = 0;
+        if (photo && !g_photo_prompt.empty()) {
+            auto mem = llama_get_memory(ctx);
+            while (offset + 1 < prompt_tokens.size() && offset < g_photo_prompt.size()
+                   && prompt_tokens[offset] == g_photo_prompt[offset]) ++offset;
+            if (llama_memory_seq_pos_min(mem, 0) != 0 ||
+                !llama_memory_seq_rm(mem, 0, static_cast<llama_pos>(offset), -1)) {
+                llama_memory_clear(mem, true);
+                offset = 0;
+            }
+        }
         while (offset < prompt_tokens.size()) {
+            check_stop();
             const size_t count = std::min<size_t>(BATCH_SIZE, prompt_tokens.size() - offset);
             llama_batch batch = llama_batch_get_one(prompt_tokens.data() + offset, static_cast<int32_t>(count));
             if (llama_decode(ctx, batch) != 0) {
@@ -171,9 +221,13 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens) {
         output.reserve(static_cast<size_t>(max_tokens) * 4);
 
         for (int generated = 0; generated < max_tokens; ++generated) {
+            check_stop();
             const llama_token token = llama_sampler_sample(sampler, ctx, -1);
             if (llama_vocab_is_eog(g_vocab, token)) break;
 
+            if (photo && generated + 1 == max_tokens) {
+                throw std::length_error("Модель не завершила строку в пределах лимита");
+            }
             output += token_piece(token);
 
             llama_token mutable_token = token;
@@ -183,12 +237,18 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens) {
             }
         }
 
+        if (photo) {
+            g_photo_prompt = std::move(prompt_tokens);
+            g_photo_lines.push_front({raw_prompt, max_tokens, output});
+            if (g_photo_lines.size() > 256) g_photo_lines.pop_back();
+        } else {
+            llama_free(ctx);
+        }
         llama_sampler_free(sampler);
-        llama_free(ctx);
         return output;
     } catch (...) {
         if (sampler != nullptr) llama_sampler_free(sampler);
-        llama_free(ctx);
+        if (photo) release_photo_context(); else llama_free(ctx);
         throw;
     }
 }
@@ -197,7 +257,7 @@ std::string generate_locked(const std::string & raw_prompt, int max_tokens) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_ling20_translator_LlamaNative_nativeLoadModel(JNIEnv * env, jobject, jstring model_path) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::timed_mutex> lock(g_mutex);
     try {
         const std::string path = from_jstring(env, model_path);
         if (path.empty()) throw std::runtime_error("Путь к модели пуст");
@@ -231,8 +291,14 @@ Java_com_ling20_translator_LlamaNative_nativeLoadModel(JNIEnv * env, jobject, js
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_ling20_translator_LlamaNative_nativeUnloadModel(JNIEnv *, jobject) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<std::timed_mutex> lock(g_mutex);
     free_model_locked();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ling20_translator_LlamaNative_releasePhotoContext(JNIEnv *, jobject) {
+    std::unique_lock<std::timed_mutex> lock(g_mutex, std::try_to_lock);
+    if (lock.owns_lock()) release_photo_context();
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -240,12 +306,26 @@ Java_com_ling20_translator_LlamaNative_nativeGenerate(
     JNIEnv * env,
     jobject,
     jstring prompt,
-    jint max_tokens
+    jint max_tokens,
+    jobject stop_requested
 ) {
-    std::lock_guard<std::mutex> lock(g_mutex);
     try {
-        const std::string result = generate_locked(from_jstring(env, prompt), max_tokens);
+        const jmethodID poll = stop_requested == nullptr ? nullptr :
+            env->GetMethodID(env->GetObjectClass(stop_requested), "getAsBoolean", "()Z");
+        if (env->ExceptionCheck()) return nullptr;
+        auto check_stop = [&] {
+            if (poll != nullptr && env->CallBooleanMethod(stop_requested, poll)) {
+                throw std::runtime_error("Обработка строки остановлена");
+            }
+        };
+        std::unique_lock<std::timed_mutex> lock(g_mutex, std::defer_lock);
+        while (!lock.try_lock_for(std::chrono::milliseconds(100))) check_stop();
+        check_stop();
+        const std::string result = generate_locked(from_jstring(env, prompt), max_tokens, check_stop, poll != nullptr);
         return env->NewStringUTF(result.c_str());
+    } catch (const std::length_error & error) {
+        throw_java(env, "java/lang/IllegalArgumentException", error.what());
+        return nullptr;
     } catch (const std::exception & error) {
         log_error(error.what());
         throw_java(env, "java/lang/IllegalStateException", error.what());

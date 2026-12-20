@@ -1,0 +1,16 @@
+diff --git a/ruy/denormal.cc b/ruy/denormal.cc
+index 35bb739..c76c55b 100644
+--- a/ruy/denormal.cc
++++ b/ruy/denormal.cc
+@@ -105,7 +105,11 @@ inline void disable_fpu_denormals() {
+   __asm__ __volatile__(
+       "MRS %[fpcr], fpcr\n"
+       "ORR %w[fpcr], %w[fpcr], 0x1000000\n"
++      // FZ16 is optional on ARMv8. Android's native bridge aborts on this
++      // FPCR bit. Preserve the caller's FP16 mode and only set the FP32 flag.
++#if !defined(__ANDROID__)
+       "ORR %w[fpcr], %w[fpcr], 0x80000\n"
++#endif
+       "MSR fpcr, %[fpcr]\n"
+       : [fpcr] "=r"(fpcr));
+ #endif

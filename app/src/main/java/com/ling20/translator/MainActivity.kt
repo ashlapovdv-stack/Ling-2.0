@@ -1,8 +1,11 @@
 package com.ling20.translator
 
 import android.os.Bundle
+import android.os.Build
+import androidx.core.view.WindowCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.ViewModelProvider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
@@ -10,10 +13,14 @@ import androidx.compose.ui.graphics.Color
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 35) {
+            // The edge-to-edge status bar sits over the light app background.
+            WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = true
+        }
 
         val historyRepository = TranslationHistoryRepository(applicationContext)
-        val modelRepository = ModelRepository(applicationContext)
-        val engine = LlamaTranslationEngine()
+        val models = ViewModelProvider(this)[LanguageModels::class.java]
+        val dialogBook = ViewModelProvider(this)[DialogBook::class.java]
 
         setContent {
             MaterialTheme(
@@ -29,9 +36,9 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 LingApp(
+                    dialogBook = dialogBook,
                     historyRepository = historyRepository,
-                    modelRepository = modelRepository,
-                    engine = engine,
+                    models = models,
                 )
             }
         }

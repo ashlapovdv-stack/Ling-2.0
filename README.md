@@ -24,7 +24,7 @@ The app has four bottom navigation tiles:
 
 1. **Перевод** — text translation
 2. **Камера** — live camera / gallery capture with offline OCR and staged image translation
-3. **Диалог** — two-way voice conversation translation (later phase)
+3. **Диалог** — two-way offline spoken conversation with automatic language selection
 4. **Настройки** — translation and camera defaults, local model, app information and **Настройки → История**
 
 History is intentionally not a separate bottom navigation item.
@@ -44,7 +44,7 @@ Implemented and CI-build verified:
 - Settings → History with clear-history action
 - Settings → Translation with default input/output languages
 - Settings → Camera with independent default input/output languages
-- Settings → Local model
+- Settings → Languages and models
 - Android Storage Access Framework picker for `.gguf` models
 - GGUF header validation and copy into app-private storage
 - llama.cpp pinned as a Git submodule
@@ -56,17 +56,54 @@ Implemented and CI-build verified:
 - no server/API translation fallback
 - no Android `INTERNET` permission
 - Camera stage 1: full-screen CameraX preview, runtime camera permission, photo capture, gallery image selection, rear-camera torch control and language flags
-- Camera OCR stage B1: hybrid fully offline OCR — Tesseract `tessdata_best` for Russian/mixed Cyrillic text plus bundled ML Kit Latin/Chinese recognition, automatic OCR after capture/gallery selection, colour/grayscale/binary/inverted passes, text-line plus word-level recognition, multilingual precision passes, deduplication, barcode/noise filtering, overlap cleanup and paragraph-aware grouping into overlay-ready blocks
+- Camera and gallery photo OCR with bundled PP-OCRv5 mobile models (ONNX Runtime). Detection runs at two scales. The inspection layer shows regions, rectified crops, recognition candidates and their disposition. Translation uses the installed offline text model.
 
-Image translation overlays and Dialog mode are the next implementation phases.
+## Языки и модели
+
+Откройте **Настройки → Языки и модели → Установить из файла**. Ling определяет
+GGUF и ZIP по содержимому. Один архив Ling-dialog.zip содержит оба направления.
+Можно выбрать по очереди Ling-camera-to-RU.zip и Ling-camera-from-RU.zip.
+Уже установленные пакеты автоматически доступны и камере, и диалогу.
+В меню рядом с каждым установленным пакетом или моделью можно выбрать
+замену или удаление. Удаляется только копия в Ling.
+
+Размеры показаны для установленных файлов модели GGUF, распакованных пакетов
+и встроенных моделей распознавания речи. Голоса Android и кэш в сумму не входят.
+В «Озвучивании» выберите офлайн-голос отдельно для каждого языка, прослушайте
+пример или измените скорость от 0,5× до 2,0×. Параметры общие у перевода и диалога.
+
+## Диалог
+
+По умолчанию выбраны русский и английский. Оба языка можно менять, включая
+китайский. Установка общих пакетов описана выше. Если для направления нет
+пакета, Ling использует загруженную
+модель GGUF, которая может работать медленнее.
+
+Нажмите **Начать диалог** и разрешите доступ к микрофону. Говорите по очереди,
+дожидаясь надписи «Слушаю». Пауза около 0,7 с завершает реплику. Длина реплики
+до 25 с. Можно говорить на любом из двух языков без строгого чередования.
+Пока Ling переводит и озвучивает ответ, микрофон закрыт. В ручном режиме кнопки
+с названиями языков записывают по одной фразе. Доступны ввод с клавиатуры,
+исправление отдельной реплики, повторное озвучивание, выделение и копирование.
+Для речи нужны установленные офлайн-голоса Android. Если голоса нет, будет
+доступен текст. При сворачивании или переключении вкладок запись останавливается.
+Последние 100 реплик хранятся в памяти открытого приложения отдельно от истории.
+Аудио на диск не записывается.
+
+Распознавание выполняют Whisper tiny Q5_1 и Silero VAD 6.2 через закреплённый
+whisper.cpp и общий с llama.cpp CPU-бэкенд ggml. При сборке Gradle запускает
+tools/prepare_speech.py и проверяет SHA-256 весов. Файл со всеми направлениями
+перевода создаётся командой `python3 tools/pack_camera_models.py dialog Ling-dialog.zip`.
+Проверка логики выполняется командой `gradle :app:testOptimizedUnitTest`.
+Для проверки на эмуляторе используются тестовые данные, см. tools/test_optimized.sh.
 
 ## Local model
 
-The model is not committed to Git and is not bundled into the APK.
+The optional GGUF translation model is not committed to Git and is not bundled into the APK.
 
 1. copy a compatible `.gguf` model to the Android device;
-2. open **Настройки → Локальная модель**;
-3. tap **Выбрать GGUF модель**;
+2. open **Настройки → Языки и модели**;
+3. tap **Установить из файла**;
 4. select the file;
 5. Ling copies it into app-private storage and loads it through llama.cpp.
 
@@ -93,16 +130,16 @@ GGUF model in app-private storage
 
 Camera image
   ↓
-Tesseract + bundled ML Kit OCR (offline)
+PP-OCRv5 mobile (offline)
   ↓
 recognized text lines + grouped bounding rectangles
   ↓
-future translated overlay
+translated overlay
 
 Settings
   ├─ Translation defaults
   ├─ Camera defaults
-  ├─ Local model
+  ├─ Languages and models
   └─ History
        ↓
      local SharedPreferences storage
@@ -126,8 +163,22 @@ git submodule update --init --recursive
 
 ## Build
 
-The project builds for `arm64-v8a` using Java 17, stable Android API 36, Android NDK and CMake. GitHub Actions runs a debug APK build on pushes to `main`, checks out the llama.cpp submodule recursively, and bundles pinned `tessdata_best` language files plus bundled ML Kit OCR models for fully offline camera recognition.
+The project builds for `arm64-v8a` using Java 17, stable Android API 36, Android NDK and CMake. GitHub Actions runs a debug APK build on pushes to `main`, checks out the llama.cpp submodule recursively, and bundles checksum-verified PP-OCRv5 mobile models for fully offline camera recognition.
 
 ## Privacy / offline principle
 
 The Android manifest does not request Internet access. Translation, model loading, history, speech input/TTS and OCR are designed to work locally on the device.
+Local builds require Python 3. Gradle runs `tools/prepare_ocr.py` to download approximately 29 MB of ONNX weights at build time. Upstream Android geometry and preprocessing are attributed in `third_party/paddle-ocr/NOTICE`.
+
+### Быстрый перевод камеры
+
+Перед сборкой выполните `bash tools/prepare_bergamot.sh`. Для камеры используется
+Mozilla Bergamot через translate-kit v0.1.0. Пакеты устанавливаются в «Настройки → Языки и модели». Для перевода с английского и китайского на русский нужен
+Ling-camera-to-RU.zip. Обратные направления добавляет Ling-camera-from-RU.zip.
+Для китайского и русского используется промежуточный английский. После установки
+интернет не требуется. Нажатие на подпись открывает исходник и перевод, а кнопка
+«Уточнить» использует выбранную пользователем GGUF-модель для этой строки.
+
+Сборка пакета: `python tools/pack_camera_models.py to-RU Ling-camera-to-RU.zip`
+(для обратного пакета замените to-RU на from-RU). Источники и SHA-256 закреплены
+в app/src/main/assets/camera-packs.json.

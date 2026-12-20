@@ -13,7 +13,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import java.util.Locale
+import android.speech.tts.Voice
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 internal fun rememberOfflineTextToSpeech(): OfflineTextToSpeech {
@@ -32,31 +40,91 @@ internal class OfflineTextToSpeech(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var engine: TextToSpeech? = null
-    @Volatile private var ready = false
-    @Volatile private var failed = false
-    @Volatile private var activeFinalUtteranceId: String? = null
+    private val ready = CompletableDeferred<Boolean>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val preferences = context.getSharedPreferences("ling_voices", Context.MODE_PRIVATE)
+    private var androidVoices = emptyMap<String, Voice>()
+    private var selected by mutableStateOf(Language.entries.associateWith { preferences.getString(it.code, null) })
+    var rate by mutableStateOf(preferences.getInt("speed", NORMAL_RATE).coerceIn(MIN_RATE, MAX_RATE))
+        private set
+    var choices by mutableStateOf<Map<Language, List<VoiceOption>>?>(null)
+        private set
+    var unavailable by mutableStateOf(false)
+        private set
+
+    fun preferred(language: Language) = selected[language]?.takeIf { id ->
+        choices?.get(language)?.any { it.name == id } == true
+    }
+
+    fun selectVoice(language: Language, id: String?) {
+        if (id != null && choices?.get(language)?.none { it.name == id } != false) return
+        stop()
+        selected = selected + (language to id)
+        preferences.edit().putString(language.code, id).apply()
+    }
+
+    fun changeRate(value: Int) {
+        stop()
+        rate = value.coerceIn(MIN_RATE, MAX_RATE)
+        preferences.edit().putInt("speed", rate).apply()
+    }
+
+    private var initialized = false
+    private var finalId: String? = null
+    private var playback: CompletableDeferred<Boolean>? = null
 
     var activeRequestId by mutableStateOf<String?>(null)
         private set
 
     init {
         engine = TextToSpeech(context) { status ->
-            ready = status == TextToSpeech.SUCCESS
-            failed = status != TextToSpeech.SUCCESS
+            mainHandler.post {
+                val tts = engine
+                if (tts == null || status != TextToSpeech.SUCCESS) {
+                    unavailable = true
+                    ready.complete(false)
+                } else {
+                    tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) = Unit
+                        override fun onDone(utteranceId: String?) = complete(utteranceId, true)
+                        override fun onStop(utteranceId: String?, interrupted: Boolean) = complete(utteranceId, false)
+                        @Deprecated("Required by the Android listener")
+                        override fun onError(utteranceId: String?) = complete(utteranceId, false)
+                    })
+                    initialized = true
+                    refresh()
+                }
+            }
+        }
+    }
 
-            if (status == TextToSpeech.SUCCESS) {
-                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) = Unit
+    fun refresh() {
+        val tts = engine?.takeIf { initialized } ?: return
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { tts.voices?.toList() }.getOrNull()
+            }
+            unavailable = result == null
+            val options = result.orEmpty().map { voice ->
+                VoiceOption(voice.name, voice.locale, voice.quality, voice.latency,
+                    voice.isNetworkConnectionRequired,
+                    TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED in voice.features.orEmpty())
+            }
+            androidVoices = result.orEmpty().associateBy { it.name }
+            choices = Language.entries.associateWith { options.availableFor(it.ttsLocale()) }
+            ready.complete(!unavailable)
+        }
+    }
 
-                    override fun onDone(utteranceId: String?) {
-                        clearIfFinished(utteranceId)
-                    }
-
-                    @Deprecated("Deprecated by Android, still required by the listener API")
-                    override fun onError(utteranceId: String?) {
-                        clearIfFinished(utteranceId)
-                    }
-                })
+    private fun complete(id: String?, success: Boolean) {
+        mainHandler.post {
+            val last = finalId ?: return@post
+            if (id == null || id.substringBeforeLast('_') != last.substringBeforeLast('_')) return@post
+            if (!success) stop() else if (id == last) {
+                finalId = null
+                activeRequestId = null
+                playback?.complete(true)
+                playback = null
             }
         }
     }
@@ -66,110 +134,76 @@ internal class OfflineTextToSpeech(
             stop()
             return
         }
-        speak(requestId, text, language)
-    }
-
-    fun stop() {
-        engine?.stop()
-        activeFinalUtteranceId = null
-        activeRequestId = null
-    }
-
-    private fun speak(requestId: String, text: String, language: Language) {
-        if (text.isBlank()) return
-
-        val tts = engine
-        if (tts == null || failed) {
-            show("Синтез речи недоступен на этом устройстве.")
-            return
-        }
-        if (!ready) {
+        if (!ready.isCompleted) {
             show("Озвучивание ещё запускается. Попробуйте ещё раз.")
             return
         }
+        start(requestId, text, language)?.let(::show)
+    }
 
-        val locale = language.ttsLocale()
-        val voice = runCatching {
-            tts.voices
-                ?.asSequence()
-                ?.filter { candidate ->
-                    !candidate.isNetworkConnectionRequired &&
-                        candidate.locale.language.equals(locale.language, ignoreCase = true)
-                }
-                ?.sortedWith(
-                    compareByDescending<android.speech.tts.Voice> {
-                        it.locale.country.equals(locale.country, ignoreCase = true)
-                    }.thenByDescending { it.quality }
-                        .thenBy { it.latency },
-                )
-                ?.firstOrNull()
-        }.getOrNull()
-
-        if (voice == null) {
-            show("Для ${language.displayName} не установлен офлайн-голос Android.")
-            return
+    /** Return only when the speaker is silent. The microphone stays closed while awaiting this. */
+    suspend fun speakAndWait(requestId: String, text: String, language: Language): String? {
+        if (withTimeoutOrNull(4500) { ready.await() } != true)
+            return "Озвучивание недоступно. Проверьте синтез речи Android."
+        val completion = CompletableDeferred<Boolean>()
+        start(requestId, text, language, completion)?.let { return it }
+        return try {
+            val ok = withTimeoutOrNull(10000L + text.length * 3500L / rate) { completion.await() }
+            if (ok == true) null else "Не удалось озвучить перевод. Проверьте голос Android."
+        } finally {
+            if (playback === completion) stop()
         }
+    }
 
-        if (tts.setVoice(voice) == TextToSpeech.ERROR) {
-            show("Не удалось включить офлайн-голос для ${language.displayName}.")
-            return
-        }
+    fun stop() {
+        finalId = null
+        activeRequestId = null
+        playback?.complete(false)
+        playback = null
+        engine?.stop()
+    }
 
-        tts.stop()
-        tts.setSpeechRate(1.0f)
+    private fun start(
+        requestId: String,
+        text: String,
+        language: Language,
+        completion: CompletableDeferred<Boolean>? = null,
+    ): String? {
+        if (text.isBlank()) return "Нет текста для озвучивания."
+        val tts = engine?.takeIf { initialized } ?: return "Синтез речи недоступен на этом устройстве."
+        val option = choices?.get(language)?.selectedVoice(preferred(language))
+        val voice = option?.let { androidVoices[it.name] }
 
+        if (voice == null) return "Не установлен офлайн-голос Android для языка «${language.displayName}»."
+        stop()
+        if (tts.setVoice(voice) == TextToSpeech.ERROR) return "Не удалось включить голос «${language.displayName}»."
+        if (tts.setSpeechRate(rate / 10f) == TextToSpeech.ERROR) return "Не удалось изменить скорость речи."
         val chunks = splitForSpeech(text, TextToSpeech.getMaxSpeechInputLength())
-        if (chunks.isEmpty()) return
-
-        val session = System.nanoTime()
-        val finalUtteranceId = "ling_tts_${session}_${chunks.lastIndex}"
-        activeFinalUtteranceId = finalUtteranceId
+        val prefix = "ling_tts_${System.nanoTime()}_"
+        finalId = prefix + chunks.lastIndex
         activeRequestId = requestId
-
-        var failedToQueue = false
+        playback = completion
         chunks.forEachIndexed { index, chunk ->
-            val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            val utteranceId = "ling_tts_${session}_$index"
-            val result = tts.speak(
-                chunk,
-                queueMode,
-                null,
-                utteranceId,
-            )
-            if (result == TextToSpeech.ERROR) failedToQueue = true
+            val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            if (tts.speak(chunk, mode, null, prefix + index) == TextToSpeech.ERROR) {
+                stop()
+                return "Не удалось озвучить текст."
+            }
         }
-
-        if (failedToQueue) {
-            stop()
-            show("Не удалось озвучить текст.")
-        }
+        return null
     }
 
     fun shutdown() {
+        scope.cancel()
+        ready.complete(false)
         stop()
         engine?.shutdown()
         engine = null
-        ready = false
-    }
-
-    private fun clearIfFinished(utteranceId: String?) {
-        if (utteranceId != null && utteranceId == activeFinalUtteranceId) {
-            activeFinalUtteranceId = null
-            mainHandler.post {
-                activeRequestId = null
-            }
-        }
     }
 
     private fun show(message: String) {
         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
-}
-
-private fun Language.ttsLocale(): Locale = when (this) {
-    Language.RUSSIAN -> Locale("ru", "RU")
-    Language.ENGLISH -> Locale.US
-    Language.CHINESE -> Locale.SIMPLIFIED_CHINESE
 }
 
 private fun splitForSpeech(text: String, platformLimit: Int): List<String> {

@@ -40,3 +40,11 @@ target_link_libraries(ling_llama PRIVATE
     android
     log
 )
+
+# Use the same CPU backend as llama.cpp. Do not ship a second copy of ggml.
+set(WHISPER_DIR "${CMAKE_CURRENT_LIST_DIR}/../../../../third_party/whisper.cpp")
+target_sources(ling_llama PRIVATE speech_bridge.cpp
+    "${WHISPER_DIR}/src/whisper.cpp"
+    "${WHISPER_DIR}/src/aneforge/whisper-aneforge.cpp")
+target_include_directories(ling_llama PRIVATE "${WHISPER_DIR}/include")
+target_compile_definitions(ling_llama PRIVATE WHISPER_VERSION="1.9.6")

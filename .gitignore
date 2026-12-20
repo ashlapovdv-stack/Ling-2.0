@@ -20,3 +20,7 @@ app/ling-debug.keystore
 # OS files
 .DS_Store
 Thumbs.db
+/third_party/translate-kit/
+/bergamot/src/main/kotlin/io/
+/app/src/main/res/mipmap-nodpi/ling_launcher_v3.webp
+.kotlin/

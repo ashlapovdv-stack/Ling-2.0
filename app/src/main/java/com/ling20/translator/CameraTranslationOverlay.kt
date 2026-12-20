@@ -1,25 +1,31 @@
 package com.ling20.translator
 
 import android.graphics.Rect
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlin.math.ceil
+import kotlin.math.roundToInt
 import kotlin.math.max
 import kotlin.math.min
 
@@ -27,10 +33,10 @@ data class CameraTranslatedBlock(
     val rect: Rect,
     val originalText: String,
     val translatedText: String,
+    val source: Language,
 )
 
-private data class CameraTranslationCandidate(
-    val order: Int,
+internal data class CameraTranslationCandidate(
     val rect: Rect,
     val text: String,
     val source: Language,
@@ -45,194 +51,63 @@ private data class CameraScriptProfile(
         get() = cyrillic + latin + han
 }
 
+internal data class PhotoTranslation(
+    val blocks: List<CameraTranslatedBlock>,
+    val processed: Int,
+    val total: Int,
+) {
+    val missed get() = processed - blocks.size
+}
+
+// Complete scalar values stay legible at their original coordinates. A label that
+// also includes a measurement still goes to the translator as a complete line.
+private val measurement = Regex(
+    """[+−-]?\d+(?:[.,]\d+)?\s*(?:mg|kg|g|µg|μg|mcg|mL|L|kJ|J|kcal|cal|mm|cm|km|m|mV|V|mA|A|kW|W|Hz|°[CF]|кг|мг|г|мл|кДж|ккал)""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun cameraCandidates(result: CameraOcrResult, explicitSource: Language?, target: Language): List<CameraTranslationCandidate> =
+    result.lines.mapNotNull { line ->
+        val clean = line.best.text.trim()
+        val source = explicitSource ?: detectCameraBlockLanguage(cameraScriptProfile(clean))
+        if (source == null || source == target || clean.none(Char::isLetter) || measurement.matches(clean)) null
+        else CameraTranslationCandidate(line.rect, clean, source)
+    }
+
 internal suspend fun translateCameraOcrBlocks(
     engine: TranslationEngine,
     result: CameraOcrResult,
     explicitSource: Language?,
     target: Language,
-): List<CameraTranslatedBlock> = withContext(Dispatchers.Default) {
-    check(engine.isReady) { "Локальная модель не загружена" }
-
-    val rawCandidates = if (result.lines.isNotEmpty()) {
-        result.lines.mapIndexed { index, line ->
-            index to CameraOcrBlock(line.text, Rect(line.rect), line.confidence)
-        }
-    } else {
-        result.blocks.mapIndexed { index, block -> index to block }
-    }
-
-    val candidates = rawCandidates.mapNotNull { (index, block) ->
-        val clean = block.text
-            .replace(Regex("\\s+"), " ")
-            .trim()
-        if (clean.count(Char::isLetter) < 2) return@mapNotNull null
-        if (block.confidence < MIN_CAMERA_TRANSLATION_CONFIDENCE && clean.count(Char::isLetter) < 4) {
-            return@mapNotNull null
-        }
-
-        val profile = cameraScriptProfile(clean)
-        val source = if (explicitSource != null) {
-            // Explicit source selection should not turn unrelated OCR fragments
-            // (numbers, Latin barcode text, etc.) into Chinese/Russian input.
-            if (!sourceScriptLikelyPresent(profile, explicitSource)) return@mapNotNull null
-            explicitSource
-        } else {
-            if (alreadyLooksLikeTargetLanguage(profile, target)) return@mapNotNull null
-            detectCameraBlockLanguage(profile) ?: return@mapNotNull null
-        }
-
-        if (source == target) return@mapNotNull null
-        if (explicitSource == null && looksLikeAutoBrand(clean, source)) return@mapNotNull null
-        if (explicitSource == null && looksLikeAutoOcrNoise(clean, source)) return@mapNotNull null
-
-        CameraTranslationCandidate(
-            order = index,
-            rect = Rect(block.rect),
-            text = clean,
-            source = source,
-        )
-    }
-
-    val translatedByOrder = mutableMapOf<Int, CameraTranslatedBlock>()
-    var lastFailure: Throwable? = null
-    var attempted = 0
-
-    candidates.groupBy { it.source }.forEach { (source, sourceCandidates) ->
-        val groups = buildCameraTranslationGroups(sourceCandidates, source)
-        if (groups.isEmpty()) return@forEach
-
-        attempted += sourceCandidates.size
-        val sourceTexts = groups.map { chunk ->
-            chunk.joinToString("\n") { it.text }
-        }
-
-        val batchOutputs: List<String>? = runCatching {
-            if (sourceTexts.size == 1) {
-                listOf(engine.translate(sourceTexts.first(), source, target))
-            } else {
-                engine.translateBatch(
-                    texts = sourceTexts,
-                    source = source,
-                    target = target,
-                )
-            }
-        }.onFailure { error ->
-            lastFailure = error
-        }.getOrNull()
-
-        val unresolved = mutableListOf<Int>()
-        groups.forEachIndexed { index, chunk ->
-            val sourceText = sourceTexts[index]
-            val output = batchOutputs
-                ?.getOrNull(index)
-                ?.let(::cleanCameraTranslation)
-                .orEmpty()
-
-            if (isUsableCameraTranslation(output, sourceText, target)) {
-                addTranslatedChunk(
-                    destination = translatedByOrder,
-                    chunk = chunk,
-                    sourceText = sourceText,
-                    output = output,
-                )
-            } else {
-                unresolved += index
-            }
-        }
-
-        // Batch markers are not fully reliable with small local models. Retry only
-        // the rejected spatial groups, never every OCR line. This gives Chinese a
-        // real translation fallback without returning to dozens of generations.
-        unresolved.forEach { index ->
-            val chunk = groups[index]
-            val sourceText = sourceTexts[index]
-            runCatching {
-                engine.translate(sourceText, source, target).trim()
-            }.onSuccess { rawOutput ->
-                val output = cleanCameraTranslation(rawOutput)
-                if (isUsableCameraTranslation(output, sourceText, target)) {
-                    addTranslatedChunk(
-                        destination = translatedByOrder,
-                        chunk = chunk,
-                        sourceText = sourceText,
-                        output = output,
-                    )
-                }
-            }.onFailure { error ->
-                lastFailure = error
-            }
-        }
-    }
-
-    if (translatedByOrder.isEmpty() && attempted > 0 && lastFailure != null) {
-        throw lastFailure!!
-    }
-
-    val translated = translatedByOrder
-        .toSortedMap()
-        .values
-        .toList()
-
-    if (translated.isEmpty()) {
-        listOf(CameraTranslatedBlock(Rect(), "", ""))
-    } else {
-        translated
-    }
-}
-
-private fun addTranslatedChunk(
-    destination: MutableMap<Int, CameraTranslatedBlock>,
-    chunk: List<CameraTranslationCandidate>,
-    sourceText: String,
-    output: String,
+    onProgress: (PhotoTranslation) -> Unit,
 ) {
-    if (chunk.isEmpty()) return
-    val first = chunk.minBy { it.order }
-    destination[first.order] = CameraTranslatedBlock(
-        rect = unionCameraRects(chunk.map { it.rect }),
-        originalText = sourceText,
-        translatedText = output,
-    )
-}
-
-private fun buildCameraTranslationGroups(
-    candidates: List<CameraTranslationCandidate>,
-    source: Language,
-): List<List<CameraTranslationCandidate>> {
-    val sorted = candidates.sortedWith(
-        compareBy<CameraTranslationCandidate> { it.rect.top }.thenBy { it.rect.left },
-    )
-    if (sorted.isEmpty()) return emptyList()
-
-    if (looksLikeShortDisplayStack(sorted, source)) {
-        return listOf(sorted)
+    check(engine.isReady) { "Локальная модель не загружена" }
+    val candidates = cameraCandidates(result, explicitSource, target)
+    val blocks = mutableListOf<CameraTranslatedBlock>()
+    onProgress(PhotoTranslation(emptyList(), 0, candidates.size))
+    candidates.forEachIndexed { index, line ->
+        val output = withContext(Dispatchers.Default) {
+            val context = currentCoroutineContext()
+            val started = System.nanoTime()
+            fun timedOut() = System.nanoTime() - started >= 60_000_000_000L
+            try {
+                val raw = engine.translatePhotoLine(line.text, line.source, target) {
+                    !context.isActive || timedOut()
+                }
+                context.ensureActive()
+                cleanCameraTranslation(raw)
+            } catch (error: RuntimeException) {
+                context.ensureActive()
+                if (timedOut()) throw IllegalStateException("Модель не завершила строку за 60 с", error)
+                if (error !is IllegalArgumentException) throw error
+                ""
+            }
+        }
+        if (isUsableCameraTranslation(output, line.text, target)) {
+            blocks += CameraTranslatedBlock(line.rect, line.text, output, line.source)
+        }
+        onProgress(PhotoTranslation(blocks.toList(), index + 1, candidates.size))
     }
-
-    val linesPerGroup = when {
-        source == Language.CHINESE -> CHINESE_LINES_PER_OVERLAY_GROUP
-        sorted.size >= DENSE_TEXT_LINE_THRESHOLD -> DENSE_LINES_PER_OVERLAY_GROUP
-        else -> 1
-    }
-    return sorted.chunked(linesPerGroup)
-}
-
-private fun looksLikeShortDisplayStack(
-    candidates: List<CameraTranslationCandidate>,
-    source: Language,
-): Boolean {
-    if (source != Language.ENGLISH || candidates.size !in 2..4) return false
-    return candidates.all { candidate ->
-        val letters = candidate.text.count(Char::isLetter)
-        val words = candidate.text.split(Regex("\\s+")).count { it.any(Char::isLetter) }
-        letters in 3..14 && words <= 2
-    }
-}
-
-private fun unionCameraRects(rects: List<Rect>): Rect {
-    if (rects.isEmpty()) return Rect()
-    val result = Rect(rects.first())
-    rects.drop(1).forEach(result::union)
-    return result
 }
 
 private fun cameraScriptProfile(text: String): CameraScriptProfile {
@@ -249,27 +124,6 @@ private fun cameraScriptProfile(text: String): CameraScriptProfile {
     return CameraScriptProfile(cyrillic = cyrillic, latin = latin, han = han)
 }
 
-private fun sourceScriptLikelyPresent(
-    profile: CameraScriptProfile,
-    source: Language,
-): Boolean = when (source) {
-    Language.RUSSIAN -> profile.cyrillic >= 2
-    Language.ENGLISH -> profile.latin >= 2 && profile.han == 0
-    Language.CHINESE -> profile.han >= 1
-}
-
-private fun alreadyLooksLikeTargetLanguage(
-    profile: CameraScriptProfile,
-    target: Language,
-): Boolean = when (target) {
-    Language.RUSSIAN ->
-        profile.cyrillic >= 2 && profile.cyrillic * 2 >= profile.latin && profile.han == 0
-    Language.ENGLISH ->
-        profile.latin >= 3 && profile.cyrillic == 0 && profile.han == 0
-    Language.CHINESE ->
-        profile.han >= 1 && profile.han >= profile.cyrillic + profile.latin / 2
-}
-
 private fun detectCameraBlockLanguage(profile: CameraScriptProfile): Language? {
     if (profile.letters == 0) return null
 
@@ -277,43 +131,15 @@ private fun detectCameraBlockLanguage(profile: CameraScriptProfile): Language? {
         return Language.CHINESE
     }
 
-    if (profile.cyrillic >= 2 && profile.cyrillic * 2 >= profile.latin) {
+    if (profile.cyrillic >= 1 && profile.cyrillic * 2 >= profile.latin) {
         return Language.RUSSIAN
     }
 
-    if (profile.latin >= 2 && profile.cyrillic == 0 && profile.han == 0) {
+    if (profile.latin >= 1 && profile.cyrillic == 0 && profile.han == 0) {
         return Language.ENGLISH
     }
 
     return null
-}
-
-private fun looksLikeAutoBrand(text: String, source: Language): Boolean {
-    if (source != Language.ENGLISH) return false
-
-    val words = text
-        .split(Regex("\\s+"))
-        .filter { it.any(Char::isLetter) }
-    val letters = text.filter(Char::isLetter)
-    if (words.size != 1 || letters.length !in 4..20) return false
-
-    return letters.firstOrNull()?.isUpperCase() == true &&
-        letters.drop(1).any(Char::isLowerCase) &&
-        letters.drop(1).count(Char::isUpperCase) <= 1
-}
-
-private fun looksLikeAutoOcrNoise(text: String, source: Language): Boolean {
-    if (source != Language.ENGLISH) return false
-
-    val letters = text.filter(Char::isLetter)
-    if (letters.isEmpty()) return true
-
-    val longAllCapsToken =
-        !text.any(Char::isWhitespace) && letters.length > 5 && letters.all(Char::isUpperCase)
-    val alphaNumericFragment =
-        text.any(Char::isDigit) && letters.length <= 8 && !text.any(Char::isWhitespace)
-
-    return longAllCapsToken || alphaNumericFragment
 }
 
 private fun isUsableCameraTranslation(
@@ -357,121 +183,68 @@ internal fun CameraTranslationOverlay(
     result: CameraOcrResult,
     translations: List<CameraTranslatedBlock>,
     modifier: Modifier = Modifier,
+    refinement: LlamaTranslationEngine? = null,
+    target: Language = Language.RUSSIAN,
 ) {
     if (result.imageWidth <= 0 || result.imageHeight <= 0 || translations.isEmpty()) return
 
-    BoxWithConstraints(modifier = modifier) {
+    var opened by remember(result, target) { mutableStateOf<CameraTranslatedBlock?>(null) }
+    opened?.let { block ->
+        var refining by remember(block) { mutableStateOf(false) }
+        var detail by remember(block) { mutableStateOf(block.translatedText) }
+        var error by remember(block) { mutableStateOf<String?>(null) }
+        LaunchedEffect(block, refining) {
+            if (!refining || refinement == null) return@LaunchedEffect
+            try {
+                detail = withContext(Dispatchers.Default) {
+                    val job = currentCoroutineContext()
+                    try {
+                        refinement.translatePhotoLine(block.originalText, block.source, target) { !job.isActive }
+                            .also { check(it.isNotBlank()) { "Модель вернула пустой ответ" } }
+                    } finally {
+                        LlamaNative.releasePhotoContext()
+                    }
+                }
+                error = null
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                error = e.localizedMessage
+            } finally {
+                refining = false
+            }
+        }
+        AlertDialog(onDismissRequest = { opened = null }, title = { Text("Перевод") },
+            text = { Text(block.originalText + "\n\n" + detail + error?.let { "\n\n$it" }.orEmpty(), Modifier.verticalScroll(rememberScrollState())) },
+            dismissButton = { if (refinement != null) TextButton(enabled = !refining, onClick = { refining = true }) { Text(if (refining) "Уточняю…" else "Уточнить") } },
+            confirmButton = { TextButton(onClick = { opened = null }) { Text("Закрыть") } })
+    }
+    BoxWithConstraints(modifier) {
         val density = LocalDensity.current
-        val containerWidthPx = with(density) { maxWidth.toPx() }
-        val containerHeightPx = with(density) { maxHeight.toPx() }
-        val scale = min(
-            containerWidthPx / result.imageWidth.toFloat(),
-            containerHeightPx / result.imageHeight.toFloat(),
-        )
-        val displayedWidth = result.imageWidth * scale
-        val displayedHeight = result.imageHeight * scale
-        val imageOffsetX = (containerWidthPx - displayedWidth) / 2f
-        val imageOffsetY = (containerHeightPx - displayedHeight) / 2f
-        val imageRightPx = imageOffsetX + displayedWidth
-        val minCardWidthPx = with(density) { 42.dp.toPx() }
-
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val scale = min(width.toFloat() / result.imageWidth, height.toFloat() / result.imageHeight)
+        val dx = (width - result.imageWidth * scale) / 2
+        val dy = (height - result.imageHeight * scale) / 2
+        val slots = remember(result) {
+            val rects = result.lines.map { it.rect }
+            rects.associateWith { photoLabelSlot(it, rects, result.imageWidth, result.imageHeight) }
+        }
         translations.forEach { block ->
-            if (
-                block.translatedText.isBlank() ||
-                block.rect.width() <= 0 ||
-                block.rect.height() <= 0
-            ) {
-                return@forEach
+            val rect = slots[block.rect] ?: return@forEach
+            if (rect.isEmpty || scale <= 0f) return@forEach
+            val layout = remember(rect, scale, density, block.translatedText) {
+                fitPhotoLabel(block.translatedText, (rect.width() * scale).toInt().coerceAtLeast(1),
+                    (rect.height() * scale).toInt().coerceAtLeast(1), with(density) { 14.dp.toPx() })
             }
-
-            val leftPx = imageOffsetX + block.rect.left * scale
-            val topPx = imageOffsetY + block.rect.top * scale
-            val sourceWidthPx = block.rect.width() * scale
-            val sourceHeightPx = block.rect.height() * scale
-            val availableWidthPx = (imageRightPx - leftPx).coerceAtLeast(1f)
-            val desiredWidthPx = max(minCardWidthPx, sourceWidthPx * CARD_WIDTH_EXPANSION)
-            val maxWidthPx = min(displayedWidth * CARD_MAX_IMAGE_WIDTH_FRACTION, availableWidthPx)
-            val cardWidthPx = min(desiredWidthPx, maxWidthPx).coerceAtLeast(
-                min(sourceWidthPx, availableWidthPx),
-            )
-
-            val left = with(density) { leftPx.toDp() }
-            val top = with(density) { topPx.toDp() }
-            val width = with(density) { cardWidthPx.toDp() }
-            val sourceHeight = with(density) { sourceHeightPx.toDp() }
-            val minHeightValue = sourceHeight.value.coerceIn(MIN_CARD_HEIGHT_DP, MAX_MIN_CARD_HEIGHT_DP)
-            val maxHeightValue = max(
-                minHeightValue,
-                min(sourceHeight.value * CARD_MAX_HEIGHT_FACTOR, CARD_ABSOLUTE_MAX_HEIGHT_DP),
-            )
-            val minHeight = minHeightValue.dp
-            val maxHeight = maxHeightValue.dp
-            val fontSp = estimateOverlayFontSp(
-                widthDp = width.value,
-                sourceHeightDp = sourceHeight.value,
-                maxHeightDp = maxHeight.value,
-                translatedText = block.translatedText,
-            )
-
-            Surface(
-                modifier = Modifier
-                    .offset(x = left, y = top)
-                    .width(width)
-                    .heightIn(min = minHeight, max = maxHeight),
-                shape = RoundedCornerShape(5.dp),
-                color = Color.White.copy(alpha = 0.94f),
-                contentColor = Color(0xFF14202B),
-                shadowElevation = 1.dp,
-            ) {
-                Text(
-                    text = block.translatedText,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                    fontSize = fontSp.sp,
-                    lineHeight = (fontSp * 1.06f).sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = CARD_MAX_LINES,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            val x = (dx + rect.left * scale).roundToInt()
+            val y = (dy + rect.top * scale + (rect.height() * scale - layout.height) / 2).roundToInt()
+            Canvas(Modifier.offset { IntOffset(x, y) }
+                .size(with(density) { layout.width.toDp() }, with(density) { layout.height.toDp() })
+                .semantics { contentDescription = block.translatedText }
+                .clickable { opened = block }) {
+                drawRect(Color.White.copy(alpha = 0.96f))
+                layout.draw(drawContext.canvas.nativeCanvas)
             }
         }
     }
 }
-
-private fun estimateOverlayFontSp(
-    widthDp: Float,
-    sourceHeightDp: Float,
-    maxHeightDp: Float,
-    translatedText: String,
-): Float {
-    val boundedSourceHeight = min(sourceHeightDp, FONT_GEOMETRY_HEIGHT_CAP_DP)
-    val geometryLimit = (boundedSourceHeight * 0.58f).coerceIn(MIN_FONT_SP, MAX_FONT_SP)
-    val contentLength = translatedText.count { !it.isWhitespace() }.coerceAtLeast(1)
-
-    var size = geometryLimit
-    while (size > MIN_FONT_SP) {
-        val estimatedCharWidth = size * 0.53f
-        val charsPerLine = max(1, (widthDp / estimatedCharWidth).toInt())
-        val estimatedLines = ceil(contentLength.toDouble() / charsPerLine.toDouble()).toInt()
-            .coerceAtLeast(1)
-        if (estimatedLines <= CARD_MAX_LINES && estimatedLines * size * 1.06f <= maxHeightDp) {
-            break
-        }
-        size -= 0.5f
-    }
-    return size.coerceIn(MIN_FONT_SP, MAX_FONT_SP)
-}
-
-private const val MIN_CAMERA_TRANSLATION_CONFIDENCE = 8f
-private const val CHINESE_LINES_PER_OVERLAY_GROUP = 4
-private const val DENSE_TEXT_LINE_THRESHOLD = 7
-private const val DENSE_LINES_PER_OVERLAY_GROUP = 3
-private const val CARD_WIDTH_EXPANSION = 1.10f
-private const val CARD_MAX_IMAGE_WIDTH_FRACTION = 0.72f
-private const val CARD_MAX_HEIGHT_FACTOR = 1.25f
-private const val CARD_MAX_LINES = 6
-private const val MIN_CARD_HEIGHT_DP = 13f
-private const val MAX_MIN_CARD_HEIGHT_DP = 44f
-private const val CARD_ABSOLUTE_MAX_HEIGHT_DP = 104f
-private const val FONT_GEOMETRY_HEIGHT_CAP_DP = 28f
-private const val MIN_FONT_SP = 8.0f
-private const val MAX_FONT_SP = 16.0f

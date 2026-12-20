@@ -29,8 +29,9 @@ android {
         applicationId = "com.ling20.translator"
         minSdk = 28
         targetSdk = 36
-        versionCode = 34
-        versionName = "0.1.16.7"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        versionCode = 42
+        versionName = "0.2.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -74,6 +75,9 @@ android {
     }
 
     packaging {
+        // Compress native libraries for direct APK delivery with the speech model.
+        jniLibs.useLegacyPackaging = true
+        jniLibs.pickFirsts += "**/libc++_shared.so"
         resources {
             excludes += "DebugProbesKt.bin"
         }
@@ -91,21 +95,53 @@ android {
         }
     }
 
+    testBuildType = "optimized"
     buildTypes {
         debug {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
         }
+        create("optimized") {
+            initWith(getByName("release"))
+            proguardFile("optimized-test-keep.pro")
+            matchingFallbacks += "release"
+            // Test updates must install over earlier builds of Ling.
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 }
 
+val prepareSpeechModels = tasks.register<Exec>("prepareSpeechModels") {
+    val script = rootProject.file("tools/prepare_speech.py")
+    inputs.file(script)
+    outputs.files(listOf("ggml-tiny-q5_1.bin", "ggml-silero-v6.2.0.bin")
+        .map { file("src/main/assets/models/$it") })
+    val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    commandLine(python, script.absolutePath)
+}
+
+val preparePhotoModels = tasks.register<Exec>("preparePhotoModels") {
+    val script = rootProject.file("tools/prepare_ocr.py")
+    inputs.file(script)
+    val weights = listOf("ch_PP-OCRv5_det_mobile", "eslav_PP-OCRv5_rec_mobile", "ch_PP-OCRv5_rec_mobile")
+    outputs.files(weights.map { file("src/main/assets/models/$it.onnx") })
+    val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+    commandLine(python, script.absolutePath)
+}
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn(preparePhotoModels, prepareSpeechModels)
+}
+
 tasks.named("preBuild").configure {
+    dependsOn(preparePhotoModels, prepareSpeechModels)
     dependsOn(prepareLauncherIcon)
 }
 
@@ -114,6 +150,7 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Resources") }.
 }
 
 dependencies {
+    implementation(project(":bergamot"))
     val composeBom = platform("androidx.compose:compose-bom:2025.08.00")
     implementation(composeBom)
 
@@ -130,9 +167,12 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$cameraX")
     implementation("androidx.camera:camera-view:$cameraX")
 
-    implementation("com.github.adaptech-cz.Tesseract4Android:tesseract4android:4.9.0")
-    implementation("com.google.mlkit:text-recognition:16.0.1")
-    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.21.1")
+    implementation("org.opencv:opencv:4.12.0")
+
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

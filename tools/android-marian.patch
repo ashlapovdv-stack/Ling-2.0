@@ -1,0 +1,13 @@
+diff --git a/inference/marian-fork/src/common/logging.cpp b/inference/marian-fork/src/common/logging.cpp
+--- a/inference/marian-fork/src/common/logging.cpp
++++ b/inference/marian-fork/src/common/logging.cpp
+@@ -111,6 +111,9 @@ std::vector<Logger> createLoggers(const marian::Config* config) {
+     tzset();
+   }
+
++#if !defined(__ANDROID__)
++  // An embedded library must not replace ART's signal and terminate handlers.
+   setErrorHandlers();
++#endif
+   return loggers;
+ }

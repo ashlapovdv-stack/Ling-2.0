@@ -1,5 +1,7 @@
 package com.ling20.translator
 
+import java.util.function.BooleanSupplier
+
 interface TranslationEngine {
     val isReady: Boolean
     val loadedModelName: String?
@@ -10,11 +12,13 @@ interface TranslationEngine {
         target: Language,
     ): String
 
-    fun translateBatch(
-        texts: List<String>,
+    fun translatePhotoLine(
+        text: String,
         source: Language,
         target: Language,
-    ): List<String> = texts.map { text -> translate(text, source, target) }
+        stopRequested: BooleanSupplier,
+    ): String = translate(text, source, target)
+
 }
 
 class LlamaTranslationEngine : TranslationEngine {
@@ -71,143 +75,22 @@ class LlamaTranslationEngine : TranslationEngine {
             .trimEnd()
     }
 
-    override fun translateBatch(
-        texts: List<String>,
+    override fun translatePhotoLine(
+        text: String,
         source: Language,
         target: Language,
-    ): List<String> {
-        check(ready) { "Локальная модель не загружена" }
-        require(source != target) { "Исходный язык и язык перевода должны отличаться" }
-        if (texts.isEmpty()) return emptyList()
-        if (texts.size == 1) return listOf(translate(texts.first(), source, target))
-
-        val output = mutableListOf<String>()
-        val batch = mutableListOf<String>()
-        var batchCharacters = 0
-
-        fun flushBatch() {
-            if (batch.isEmpty()) return
-            output += if (batch.size == 1) {
-                listOf(translate(batch.first(), source, target))
-            } else {
-                translateBatchChunk(batch.toList(), source, target)
-            }
-            batch.clear()
-            batchCharacters = 0
-        }
-
-        texts.forEach { raw ->
-            val text = raw.trim()
-            require(text.isNotBlank()) { "Введите текст для перевода" }
-            val wouldOverflow = batch.isNotEmpty() &&
-                (batch.size >= BATCH_MAX_ITEMS || batchCharacters + text.length > BATCH_MAX_CHARACTERS)
-            if (wouldOverflow) flushBatch()
-            batch += text
-            batchCharacters += text.length
-        }
-        flushBatch()
-        return output
-    }
-
-    private fun translateBatchChunk(
-        texts: List<String>,
-        source: Language,
-        target: Language,
-    ): List<String> {
-        val prompt = buildBatchPrompt(texts, source, target)
-        val sourcePayload = texts.joinToString(" ")
-        val maxTokens = batchOutputTokenBudget(sourcePayload, target)
-        val raw = LlamaNative.generate(prompt, maxTokens)
-        val cleaned = cleanModelOutput(raw)
-
-        parseBatchOutput(cleaned, texts.size)?.let { return it }
-        parseLooseBatchOutput(cleaned, texts)?.let { return it }
-
-        // Keep unchanged items here; CameraTranslationOverlay performs a compact
-        // grouped fallback for unresolved OCR items instead of exploding into one
-        // native generation per line.
-        return texts
-    }
-
-    private fun buildBatchPrompt(
-        texts: List<String>,
-        source: Language,
-        target: Language,
+        stopRequested: BooleanSupplier,
     ): String {
-        val payload = texts.mapIndexed { index, text ->
-            "[[LING_$index]] $text"
-        }.joinToString("\n")
-        val meaningInstruction = meaningFirstInstruction(source, target)
-
-        return if (usesTranslateGemmaPrompt()) {
-            """
-                You are a professional ${source.promptName} (${source.code}) to ${target.promptName} (${target.code}) translator.
-                Translate every labeled item below into ${target.promptName}.
-                $meaningInstruction
-                Keep every [[LING_n]] marker exactly unchanged and in the same order.
-                Return exactly one translated item for every marker. Put each result on one physical line.
-                Do not merge, omit, reorder, explain, summarize, or add commentary.
-                Format each result as: [[LING_n]] translated text
-
-                $payload
-            """.trimIndent()
-        } else {
-            """
-                You are an offline translation engine.
-                Translate every labeled item from ${source.promptName} to ${target.promptName}.
-                $meaningInstruction
-                Keep every [[LING_n]] marker exactly unchanged and in the same order.
-                Return exactly one translated item for every marker. Put each result on one physical line.
-                Do not merge, omit, reorder, explain, summarize, or add alternatives.
-                Preserve brands, names, numbers and punctuation where reasonable.
-                /no_think
-
-                $payload
-            """.trimIndent()
-        }
-    }
-
-    private fun parseBatchOutput(raw: String, expectedCount: Int): List<String>? {
-        val matches = BATCH_MARKER_REGEX.findAll(raw).toList()
-        if (matches.isEmpty()) return null
-
-        val parsed = mutableMapOf<Int, String>()
-        matches.forEach { match ->
-            val index = match.groupValues[1].toIntOrNull() ?: return@forEach
-            val value = match.groupValues[2].trim()
-            if (index in 0 until expectedCount && value.isNotBlank()) {
-                parsed[index] = value
+        check(ready) { "Локальная модель не загружена" }
+        return splitLongLine(text, TRANSLATEGEMMA_CHUNK_CHAR_LIMIT).joinToString(" ") { chunk ->
+            val prompt = if (usesTranslateGemmaPrompt()) {
+                "Translate the following ${source.promptName} text into ${target.promptName}. Return only the translation.\n\n$chunk"
+            } else {
+                "Translate from ${source.promptName} to ${target.promptName}. Return only the translation. " +
+                    "Preserve numbers, units and names. /no_think\n\n$chunk"
             }
-        }
-        if (parsed.size != expectedCount) return null
-        return (0 until expectedCount).map { index -> parsed[index] ?: return null }
-    }
-
-    private fun parseLooseBatchOutput(raw: String, originals: List<String>): List<String>? {
-        val matches = BATCH_MARKER_REGEX.findAll(raw).toList()
-        if (matches.isNotEmpty()) {
-            val result = originals.toMutableList()
-            var accepted = 0
-            matches.forEach { match ->
-                val index = match.groupValues[1].toIntOrNull() ?: return@forEach
-                val value = match.groupValues[2].trim()
-                if (index in result.indices && value.isNotBlank()) {
-                    result[index] = value
-                    accepted++
-                }
-            }
-            if (accepted > 0) return result
-        }
-
-        val lines = raw
-            .lines()
-            .map(String::trim)
-            .filter(String::isNotBlank)
-        if (lines.size != originals.size) return null
-
-        return lines.map { line ->
-            val stripped = line.replace(BATCH_LINE_PREFIX_REGEX, "").trim()
-            stripped.ifBlank { line }
+            val budget = (chunk.length * 2 + 32).coerceIn(48, MAX_OUTPUT_TOKENS)
+            cleanModelOutput(LlamaNative.generate(prompt, budget, stopRequested))
         }
     }
 
@@ -234,15 +117,6 @@ class LlamaTranslationEngine : TranslationEngine {
             Language.CHINESE -> text.length + 64
         }
         return estimated.coerceIn(MIN_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS)
-    }
-
-    private fun batchOutputTokenBudget(text: String, target: Language): Int {
-        val estimated = when (target) {
-            Language.RUSSIAN -> text.length * 3 / 2 + 64
-            Language.ENGLISH -> text.length * 5 / 4 + 56
-            Language.CHINESE -> text.length + 48
-        }
-        return estimated.coerceIn(BATCH_MIN_OUTPUT_TOKENS, BATCH_MAX_OUTPUT_TOKENS)
     }
 
     private fun splitLongLine(line: String, chunkLimit: Int): List<String> {
@@ -320,30 +194,12 @@ class LlamaTranslationEngine : TranslationEngine {
         }
     }
 
-    private fun meaningFirstInstruction(source: Language, target: Language): String = buildString {
-        append("Translate meaning, not spelling. Do not transliterate ordinary words or product descriptors; transliterate only proper names or brands when necessary.")
-        if (source == Language.ENGLISH && target == Language.RUSSIAN) {
-            append(" For example, AQUA SPRAY means ВОДНЫЙ СПРЕЙ, not АКВА СПРИЙ.")
-        }
-    }
-
     private companion object {
         const val DEFAULT_CHUNK_CHAR_LIMIT = 1000
         const val TRANSLATEGEMMA_CHUNK_CHAR_LIMIT = 700
         const val MIN_OUTPUT_TOKENS = 96
         const val MAX_OUTPUT_TOKENS = 1792
-        const val BATCH_MAX_ITEMS = 8
-        const val BATCH_MAX_CHARACTERS = 480
-        const val BATCH_MIN_OUTPUT_TOKENS = 96
-        const val BATCH_MAX_OUTPUT_TOKENS = 320
         val SENTENCE_ENDINGS = charArrayOf('.', '!', '?', '。', '！', '？', ';', ':')
-        val BATCH_MARKER_REGEX = Regex(
-            "(?s)\\[\\[LING_(\\d+)]]\\s*(.*?)(?=(?:\\r?\\n)?\\s*\\[\\[LING_\\d+]]|\\z)",
-        )
-        val BATCH_LINE_PREFIX_REGEX = Regex(
-            "^\\s*(?:\\[\\[LING_\\d+]]\\s*|(?:LING_)?\\d+\\s*[:.)-]\\s*)",
-            RegexOption.IGNORE_CASE,
-        )
     }
 }
 
